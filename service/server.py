@@ -775,15 +775,25 @@ class PrintCapture:
         self.original_stream = original_stream
 
     def write(self, message):
-        if message and message.strip():
-            if not any(ep in message for ep in _NOISY_ENDPOINTS):
-                log_capture.add_log(message.strip())
+        raw_len = len(message) if message else 0
+        if isinstance(message, (bytes, bytearray)):
+            text = message.decode('utf-8', errors='replace')
+        else:
+            text = str(message) if message is not None else ''
+        if text and text.strip():
+            if not any(ep in text for ep in _NOISY_ENDPOINTS):
+                log_capture.add_log(text.strip())
         if self.original_stream:
             try:
-                self.original_stream.write(message)
+                self.original_stream.write(text)
+            except TypeError:
+                try:
+                    self.original_stream.write(message)
+                except Exception:
+                    pass
             except Exception:
                 pass
-        return len(message) if message else 0
+        return raw_len
 
     def flush(self):
         if self.original_stream:

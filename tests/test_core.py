@@ -12,7 +12,15 @@ from shapely.geometry import Polygon
 from service import paths
 from service.fetch.FNS_NOTAM_SEARCH import extract_rows_from_results, finalize_notam_records
 from service.notam import NotamParser, is_area_overlap, raw as sample_notam_raw, str_to_point
-from service.server import app, classify_data, extract_altitude, parse_point, should_deduplicate
+from service.server import (
+    PrintCapture,
+    app,
+    classify_data,
+    extract_altitude,
+    log_capture,
+    parse_point,
+    should_deduplicate,
+)
 
 
 class TestNotamParserAndGeometry(unittest.TestCase):
@@ -358,6 +366,13 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
             r_asset = self.client.get(asset)
             self.assertEqual(r_asset.status_code, 200, f"Asset {asset} failed with {r_asset.status_code}")
             r_asset.close()
+
+    def test_print_capture_handles_bytes_in_windowed_frozen_mode(self):
+        cap = PrintCapture(None)
+        written = cap.write(b" * Serving Flask app (frozen console=False)\n")
+        self.assertGreater(written, 0)
+        self.assertFalse(cap.isatty())
+        self.assertTrue(any("Serving Flask app" in entry["message"] for entry in log_capture.get_logs()))
 
 
 if __name__ == "__main__":
