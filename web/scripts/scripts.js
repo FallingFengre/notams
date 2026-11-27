@@ -1,949 +1,1541 @@
+// ==========================================================================
+// NOTAMS · Tactical Map Core, Spherical Geometry, SVG Hatch & Trajectory HUD
+// ==========================================================================
+
 var map = null;
-
-
-var highlightPolygon = null;
-var autoListExpanded = false;
-var polygon = [];
+var dict = null;
 var polygonAuto = [];
-var launchSiteMarkers = [];
-var landingZoneMarkers = [];
-
-// 海南发射场相关标记（用于缩放级别切换）
-var hainanMergedMarker = null;
-var hainanSeparateMarkers = [];
-
-// 存储原始样式以便恢复
+var polygon = [];
+var groupColors = {};
+var customGroupColors = {};
+var visibleState = {};
 var originalPolygonStyles = {};
 
-/* 航警列表 hover 高亮指定多边形 */
-function hoverHighlightNotam(idx) {
-    const poly = polygonAuto[idx];
-    if (!poly) return;
-    
-    // 第一次高亮时保存原始样式
-    if (!originalPolygonStyles[idx]) {
-        originalPolygonStyles[idx] = {
-            weight: poly.options.weight || 1,
-            fillOpacity: poly.options.fillOpacity || 0.5,
-            opacity: poly.options.opacity || 1,
-            color: poly.options.color,
-            fillColor: poly.options.fillColor
-        };
-    }
-    
-    const saved = originalPolygonStyles[idx];
-    
-    // 应用高亮样式：边框加粗 + 填充透明度提高（使用保存的原色）
-    poly.setStyle({
-        weight: 4,
-        fillOpacity: 0.7,
-        opacity: 1,
-        color: saved.color,
-        fillColor: saved.fillColor
-    });
-    
-    // 将该多边形置于顶层
-    if (poly.bringToFront) {
-        poly.bringToFront();
-    }
-}
-
-/* 列表 hover 取消高亮 */
-function hoverUnhighlightNotam(idx) {
-    const poly = polygonAuto[idx];
-    if (!poly) return;
-    
-    const saved = originalPolygonStyles[idx];
-    if (saved) {
-        poly.setStyle({
-            weight: saved.weight,
-            fillOpacity: saved.fillOpacity,
-            opacity: saved.opacity,
-            color: saved.color,
-            fillColor: saved.fillColor
-        });
-    }
-}
-
-var tileLayers = {
-    //天地图矢量图层
-    tianditu_vec: {
-        url: 'http://t{s}.tianditu.gov.cn/vec_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=vec&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=',
-        options: {
-            subdomains: ['0'],
-            attribution: '&copy; 天地图'
-        }
-    },
-    tianditu_vec_anno: {
-        url: 'http://t{s}.tianditu.gov.cn/cva_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=cva&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=',
-        options: {
-            subdomains: ['0'],
-            attribution: ''
-        }
-    },
-    //天地图影像图层
-    tianditu_img: {
-        url: 'http://t{s}.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=',
-        options: {
-            subdomains: ['0'],
-            attribution: '&copy; 天地图'
-        }
-    },
-    tianditu_img_anno: {
-        url: 'http://t{s}.tianditu.gov.cn/cia_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=cia&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=',
-        options: {
-            subdomains: ['0'],
-            attribution: ''
-        }
-    },
-    //高德地图
-    gaode_vec: {
-        url: 'http://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-        options: {
-            subdomains: ['1', '2', '3', '4'],
-            attribution: '&copy; 高德地图'
-        }
-    },
-    gaode_img: {
-        url: 'http://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-        options: {
-            subdomains: ['1', '2', '3', '4'],
-            attribution: '&copy; 高德地图'
-        }
-    },
-    gaode_img_anno: {
-        url: 'http://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
-        options: {
-            subdomains: ['1', '2', '3', '4'],
-            attribution: ''
-        }
-    },
-};
-
-// 矢量图层颜色池
-const colorPoolVector = [
-    "#a70000ff", "#1a2cd1", "#006d1bff", "#806800ff", "#6a009bff",
-    "#548100ff", "#a74e00ff", "#313131", "#a0008bff", "#006b79ff"
-];
-
-// 卫星图层颜色池
-const colorPoolSatellite = [
-    "#ff3b3b", "#00d9ff", "#00ff41", "#ffea00", "#c300ffff",
-    "#7dff00", "#ff8c00", "#ffffff", "#ff1493", "#00ffff"
-];
-
-// 当前使用的颜色池
-let currentColorPool = colorPoolVector;
-let currentColor_idx = 0;
-
-function randomColor() {
-    return currentColorPool[currentColor_idx++ % currentColorPool.length];
-}
-
-// 根据地图类型切换颜色池
-function switchColorPool(isVectorMap) {
-    currentColorPool = isVectorMap ? colorPoolVector : colorPoolSatellite;
-    currentColor_idx = 0; // 重置索引
-}
-
-// 检查当前地图是否为矢量图层
-function isVectorMap() {
-    return currentMapProvider === 'gaode_vec' || currentMapProvider === 'tianditu_vec';
-}
-// ==================== 颜色系统结束 ====================
-
-function getRandomTileLayer() {
-    var providers = [
-        'gaode_vec',     // 高德矢量
-        // 'gaode_img',     // 高德影像
-        // 'tianditu_vec',  // 天地图矢量
-        // 'tianditu_img'   // 天地图影像
-    ];
-    
-    var randomProvider = providers[Math.floor(Math.random() * providers.length)];
-    console.log('使用地图源:', randomProvider);
-    
-    return randomProvider;
-}
-
-//当前使用的地图源
-var currentMapProvider = getRandomTileLayer();
+var currentBasemapMode = 'dark'; // 'dark' | 'light' | 'satellite'
 var currentBaseLayer = null;
 var currentAnnoLayer = null;
 
-switchColorPool(currentMapProvider === 'gaode_vec' || currentMapProvider === 'tianditu_vec');
+var sitesVisible = true;
+var trajectoryVisible = true;
+var launchSiteMarkers = [];
+var landingZoneMarkers = [];
+var hainanMergedMarker = null;
+var hainanSeparateMarkers = [];
+var trajectoryLayerGroup = null;
+var lastCursorLatLng = null;
 
+const EARTH_RADIUS_KM = 6371.0088;
 
-function handleCopy(text) {
-    // 通用复制函数，兼容安卓 WebView
-    function fallbackCopy(str) {
-        const textarea = document.createElement('textarea');
-        textarea.value = str;
-        textarea.style.position = 'fixed';
-        textarea.style.left = '-9999px';
-        textarea.style.top = '0';
-        textarea.setAttribute('readonly', ''); // 防止移动端弹出键盘
-        document.body.appendChild(textarea);
-        
-        // 针对 iOS 的特殊处理
-        const range = document.createRange();
-        range.selectNodeContents(textarea);
-        const selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-        textarea.setSelectionRange(0, str.length); // 安卓需要这个
-        
-        let success = false;
-        try {
-            success = document.execCommand('copy');
-        } catch (e) {
-            console.error('execCommand copy failed:', e);
-        }
-        document.body.removeChild(textarea);
-        return success;
-    }
-    
-    // 优先使用现代 Clipboard API
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(text).then(() => {
-            showNotification("成功复制到剪贴板");
-        }).catch(err => {
-            // Clipboard API 失败，使用回退方案
-            if (fallbackCopy(text)) {
-                showNotification("成功复制到剪贴板");
-            } else {
-                showNotification("复制失败，请手动复制");
-            }
-        });
-    } else {
-        // 不支持 Clipboard API，直接使用回退方案
-        if (fallbackCopy(text)) {
-            showNotification("成功复制到剪贴板");
+const BASEMAP_FILTERS = {
+    dark: 'invert(100%) hue-rotate(192deg) saturate(135%) brightness(86%) contrast(106%)',
+    light: 'saturate(96%) contrast(101%)',
+    satellite: 'brightness(93%) contrast(108%) saturate(112%)',
+};
+
+const BASEMAP_BG = {
+    dark: '#070d18',
+    light: '#f4f6f9',
+    satellite: '#050a12',
+};
+
+// Strict 6-digit hex palettes for high contrast on each basemap & zero <input type="color"> warnings
+const PALETTES = {
+    dark: [
+        '#22d3ee', '#fbbf24', '#f43f5e', '#34d399', '#a78bfa',
+        '#fb923c', '#38bdf8', '#e879f9', '#4ade80', '#facc15',
+    ],
+    light: [
+        '#0284c7', '#d97706', '#e11d48', '#059669', '#7c3aed',
+        '#ea580c', '#2563eb', '#c026d3', '#16a34a', '#b45309',
+    ],
+    satellite: [
+        '#00f0ff', '#ffea00', '#ff3b5c', '#00ff88', '#d946ef',
+        '#ff8800', '#38bdf8', '#ffffff', '#a3e635', '#fda4af',
+    ],
+};
+
+var currentColorPool = PALETTES.dark;
+var currentColor_idx = 0;
+
+const TILE_SOURCES = {
+    gaode_vec: {
+        url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+        options: {
+            subdomains: ['1', '2', '3', '4'],
+            attribution: '&copy; 高德地图',
+            crossOrigin: true,
+        },
+    },
+    gaode_img: {
+        url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
+        options: {
+            subdomains: ['1', '2', '3', '4'],
+            attribution: '&copy; 高德卫星影像',
+            crossOrigin: true,
+        },
+    },
+    gaode_img_anno: {
+        url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
+        options: {
+            subdomains: ['1', '2', '3', '4'],
+            attribution: '',
+            crossOrigin: true,
+        },
+    },
+};
+
+const LAUNCH_SITES_DATA = [
+    {
+        id: 'jq',
+        shortName: '酒泉',
+        name: '酒泉卫星发射中心',
+        code: 'JSLC · 东风航天城',
+        lat: 40.96806,
+        lng: 100.27806,
+        seaPort: false,
+        url: 'https://baike.baidu.com/item/酒泉卫星发射中心',
+        desc: '中国创建最早、规模最大的综合型运载火箭与载人航天发射中心。',
+    },
+    {
+        id: 'xc',
+        shortName: '西昌',
+        name: '西昌卫星发射中心',
+        code: 'XSLC · 四川凉山',
+        lat: 28.24556,
+        lng: 102.02667,
+        seaPort: false,
+        url: 'https://baike.baidu.com/item/西昌卫星发射中心',
+        desc: '中国高轨地球同步轨道卫星、探月与北斗导航核心发射基地。',
+    },
+    {
+        id: 'ty',
+        shortName: '太原',
+        name: '太原卫星发射中心',
+        code: 'TSLC · 山西岢岚',
+        lat: 38.84861,
+        lng: 111.60778,
+        seaPort: false,
+        url: 'https://baike.baidu.com/item/太原卫星发射中心',
+        desc: '中国太阳同步轨道气象、资源与商业遥感卫星主力发射基地。',
+    },
+    {
+        id: 'wc',
+        shortName: '文昌',
+        name: '文昌航天发射场',
+        code: 'WSLS · 海南文昌',
+        lat: 19.610379,
+        lng: 110.954996,
+        seaPort: false,
+        url: 'https://baike.baidu.com/item/文昌航天发射场',
+        desc: '中国首座低纬度滨海大推力运载火箭与深空探测航天发射场。',
+    },
+    {
+        id: 'hncs',
+        shortName: '海南商发',
+        name: '海南商业航天发射场',
+        code: 'HCSLS · 海南文昌',
+        lat: 19.592983,
+        lng: 110.934836,
+        seaPort: false,
+        url: 'https://baike.baidu.com/item/海南商业航天发射场',
+        desc: '中国首个市场化高密度商业航天发射场（一号/二号液体发射工位）。',
+    },
+    {
+        id: 'hy',
+        shortName: '东方航天港',
+        name: '海阳东方航天港',
+        code: 'HOS · 山东海阳',
+        lat: 36.688761,
+        lng: 121.259377,
+        seaPort: true,
+        url: 'https://baike.baidu.com/item/中国东方航天港',
+        desc: '中国运载火箭海上机动发射母港与商业固体/液体海射总装基地。',
+    },
+];
+
+const LANDING_ZONES_DATA = [
+    {
+        id: 'lz_zq3',
+        shortName: '民勤回收场(蓝箭)',
+        name: '蓝箭航天火箭回收着陆场',
+        code: 'LZ-ZQ3 · 甘肃民勤',
+        lat: 38.445084,
+        lng: 103.480743,
+        desc: '位于甘肃武威市民勤县，用于朱雀三号可重复使用液氧甲烷运载火箭一子级垂直回收。',
+    },
+    {
+        id: 'lz_cz12a',
+        shortName: '民勤回收场(CZ-12A)',
+        name: 'CZ-12A 火箭回收着陆场',
+        code: 'LZ-12A · 甘肃民勤',
+        lat: 39.043999,
+        lng: 101.922999,
+        desc: '位于甘肃武威市民勤县，用于长征十二号甲等可重复使用运载火箭一子级回收试验。',
+    },
+];
+
+function normalizeHex6(col) {
+    if (!col || typeof col !== 'string') return '#22d3ee';
+    const trimmed = col.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+    if (/^#[0-9a-fA-F]{8}$/.test(trimmed)) return trimmed.slice(0, 7).toLowerCase();
+    return '#22d3ee';
+}
+
+function randomColor() {
+    const col = currentColorPool[currentColor_idx % currentColorPool.length];
+    currentColor_idx++;
+    return normalizeHex6(col);
+}
+
+function getActiveTileFilter() {
+    return BASEMAP_FILTERS[currentBasemapMode] || '';
+}
+
+function getActiveExportBg() {
+    return BASEMAP_BG[currentBasemapMode] || '#070d18';
+}
+
+// ==========================================================================
+// Aerospace Spherical Math & Telemetry Helpers (window.AeroGeo)
+// ==========================================================================
+
+const AeroGeo = {
+    parseCoordToken(rawToken) {
+        if (!rawToken) return null;
+        const s = String(rawToken).trim().toUpperCase().replace(/\s+/g, '');
+        let ns, latStr, ew, lonStr;
+        const m1 = s.match(/^([NS])(\d{4,6}(?:\.\d+)?)([EW])(\d{5,7}(?:\.\d+)?)$/);
+        if (m1) {
+            [, ns, latStr, ew, lonStr] = m1;
         } else {
-            showNotification("复制失败，请手动复制");
+            const m2 = s.match(/^(\d{4,6}(?:\.\d+)?)([NS])(\d{5,7}(?:\.\d+)?)([EW])$/);
+            if (!m2) return null;
+            [, latStr, ns, lonStr, ew] = m2;
         }
+
+        const latDot = latStr.indexOf('.');
+        const latInt = latDot >= 0 ? latStr.slice(0, latDot) : latStr;
+        const latFrac = latDot >= 0 ? latStr.slice(latDot) : '';
+        let latDeg = 0, latMin = 0, latSec = 0;
+        if (latInt.length >= 6) {
+            latDeg = parseInt(latInt.slice(0, 2), 10);
+            latMin = parseInt(latInt.slice(2, 4), 10);
+            latSec = parseFloat(latInt.slice(4, 6) + latFrac);
+        } else {
+            latDeg = parseInt(latInt.slice(0, 2), 10);
+            latMin = parseFloat(latInt.slice(2, 4) + latFrac);
+        }
+
+        const lonDot = lonStr.indexOf('.');
+        const lonInt = lonDot >= 0 ? lonStr.slice(0, lonDot) : lonStr;
+        const lonFrac = lonDot >= 0 ? lonStr.slice(lonDot) : '';
+        let lonDeg = 0, lonMin = 0, lonSec = 0;
+        if (lonInt.length >= 7) {
+            lonDeg = parseInt(lonInt.slice(0, 3), 10);
+            lonMin = parseInt(lonInt.slice(3, 5), 10);
+            lonSec = parseFloat(lonInt.slice(5, 7) + lonFrac);
+        } else {
+            lonDeg = parseInt(lonInt.slice(0, 3), 10);
+            lonMin = parseFloat(lonInt.slice(3, 5) + lonFrac);
+        }
+
+        let lat = latDeg + latMin / 60 + latSec / 3600;
+        let lng = lonDeg + lonMin / 60 + lonSec / 3600;
+        if (ns === 'S') lat = -lat;
+        if (ew === 'W') lng = -lng;
+        if (isNaN(lat) || isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 360) return null;
+        return [lat, lng];
+    },
+
+    segmentsIntersect(a, b, c, d) {
+        function orient(p, q, r) {
+            return (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1]);
+        }
+        const o1 = orient(a, b, c);
+        const o2 = orient(a, b, d);
+        const o3 = orient(c, d, a);
+        const o4 = orient(c, d, b);
+        return o1 * o2 < -1e-12 && o3 * o4 < -1e-12;
+    },
+
+    hasSelfIntersection(pts) {
+        const n = pts.length;
+        if (n < 4) return false;
+        for (let i = 0; i < n; i++) {
+            const a = pts[i];
+            const b = pts[(i + 1) % n];
+            for (let j = i + 2; j < n; j++) {
+                if (i === 0 && j === n - 1) continue;
+                const c = pts[j];
+                const d = pts[(j + 1) % n];
+                if (this.segmentsIntersect(a, b, c, d)) return true;
+            }
+        }
+        return false;
+    },
+
+    unwrapAndRepairLatLngs(rawLatLngs) {
+        if (!Array.isArray(rawLatLngs) || rawLatLngs.length < 3) return [];
+        const dedup = [];
+        for (const pt of rawLatLngs) {
+            if (!pt || pt.length < 2 || isNaN(pt[0]) || isNaN(pt[1])) continue;
+            let lat = Number(pt[0]);
+            let lng = Number(pt[1]);
+            // Keep already-unwrapped longitudes (>180) intact if provided by backend
+            if (lng >= -180 && lng <= 180) {
+                // standard range
+            } else if (lng > 180 && lng <= 360) {
+                // already unwrapped across antimeridian
+            } else {
+                lng = ((lng + 180) % 360 + 360) % 360 - 180;
+            }
+            if (!dedup.length || Math.abs(dedup[dedup.length - 1][0] - lat) > 1e-6 || Math.abs(dedup[dedup.length - 1][1] - lng) > 1e-6) {
+                dedup.push([lat, lng]);
+            }
+        }
+        if (dedup.length >= 2 && Math.abs(dedup[0][0] - dedup[dedup.length - 1][0]) < 1e-6 && Math.abs(dedup[0][1] - dedup[dedup.length - 1][1]) < 1e-6) {
+            dedup.pop();
+        }
+        if (dedup.length < 3) return [];
+
+        const lons = dedup.map(p => p[1]);
+        const spanStd = Math.max(...lons) - Math.min(...lons);
+        const shifted = lons.map(l => (l < 0 ? l + 360 : l));
+        const spanShifted = Math.max(...shifted) - Math.min(...shifted);
+
+        let working = spanStd > 180 && spanShifted < spanStd
+            ? dedup.map(p => [p[0], p[1] < 0 ? p[1] + 360 : p[1]])
+            : dedup;
+
+        // Only polar-sort when edges genuinely self-intersect (preserve concave drop zones!)
+        if (this.hasSelfIntersection(working)) {
+            const cLat = working.reduce((s, p) => s + p[0], 0) / working.length;
+            const cLng = working.reduce((s, p) => s + p[1], 0) / working.length;
+            working = working.slice().sort((a, b) =>
+                Math.atan2(a[0] - cLat, a[1] - cLng) - Math.atan2(b[0] - cLat, b[1] - cLng)
+            );
+        }
+        return working;
+    },
+
+    sphericalAreaKm2(latlngs) {
+        if (!latlngs || latlngs.length < 3) return 0;
+        const pts = latlngs.concat([latlngs[0]]);
+        let total = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+            const lat1 = (pts[i][0] * Math.PI) / 180;
+            const lon1 = (pts[i][1] * Math.PI) / 180;
+            const lat2 = (pts[i + 1][0] * Math.PI) / 180;
+            const lon2 = (pts[i + 1][1] * Math.PI) / 180;
+            let dlon = lon2 - lon1;
+            if (dlon > Math.PI) dlon -= 2 * Math.PI;
+            else if (dlon < -Math.PI) dlon += 2 * Math.PI;
+            total += dlon * (2 + Math.sin(lat1) + Math.sin(lat2));
+        }
+        return Math.abs((total * EARTH_RADIUS_KM * EARTH_RADIUS_KM) / 2);
+    },
+
+    computeMetrics(latlngs) {
+        if (!latlngs || latlngs.length < 3) {
+            return { areaKm2: 0, lengthKm: 0, widthKm: 0, centroid: [0, 0], vertexCount: 0 };
+        }
+        const areaKm2 = this.sphericalAreaKm2(latlngs);
+        const n = latlngs.length;
+        const cLat = latlngs.reduce((s, p) => s + p[0], 0) / n;
+        const cLng = latlngs.reduce((s, p) => s + p[1], 0) / n;
+        const cosLat = Math.cos((cLat * Math.PI) / 180);
+        const degToKm = (Math.PI / 180) * EARTH_RADIUS_KM;
+
+        // Local tangent plane coordinates (x east km, y north km)
+        const xy = latlngs.map(p => [(p[1] - cLng) * cosLat * degToKm, (p[0] - cLat) * degToKm]);
+
+        // Principal axis orientation via covariance matrix
+        let sxx = 0, syy = 0, sxy = 0;
+        for (const [x, y] of xy) {
+            sxx += x * x;
+            syy += y * y;
+            sxy += x * y;
+        }
+        const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+        const ct = Math.cos(theta);
+        const st = Math.sin(theta);
+
+        let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+        for (const [x, y] of xy) {
+            const u = x * ct + y * st;
+            const v = -x * st + y * ct;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        const spanA = Math.max(1, maxU - minU);
+        const spanB = Math.max(1, maxV - minV);
+        return {
+            areaKm2,
+            lengthKm: Math.round(Math.max(spanA, spanB)),
+            widthKm: Math.round(Math.min(spanA, spanB)),
+            centroid: [cLat, cLng],
+            vertexCount: n,
+        };
+    },
+
+    formatArea(areaKm2) {
+        if (!areaKm2 || areaKm2 <= 0) return '-- km²';
+        if (areaKm2 >= 100) return `${Math.round(areaKm2).toLocaleString('en-US')} km²`;
+        return `${areaKm2.toFixed(1)} km²`;
+    },
+
+    haversineKm(lat1, lon1, lat2, lon2) {
+        const toRad = d => (d * Math.PI) / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLon = toRad(lon2 - lon1);
+        const a =
+            Math.sin(dLat / 2) ** 2 +
+            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+        return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+    },
+
+    initialBearingDeg(lat1, lon1, lat2, lon2) {
+        const toRad = d => (d * Math.PI) / 180;
+        const phi1 = toRad(lat1);
+        const phi2 = toRad(lat2);
+        const dLam = toRad(lon2 - lon1);
+        const y = Math.sin(dLam) * Math.cos(phi2);
+        const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLam);
+        return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+    },
+
+    bearingToZh(deg) {
+        const dirs = ['正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北'];
+        return dirs[Math.round(deg / 45) % 8];
+    },
+
+    greatCircleArc(p1, p2, numSteps = 36) {
+        const toRad = d => (d * Math.PI) / 180;
+        const toDeg = r => (r * 180) / Math.PI;
+        const lat1 = toRad(p1[0]), lon1 = toRad(p1[1]);
+        const lat2 = toRad(p2[0]), lon2 = toRad(p2[1]);
+
+        const v1 = [Math.cos(lat1) * Math.cos(lon1), Math.cos(lat1) * Math.sin(lon1), Math.sin(lat1)];
+        const v2 = [Math.cos(lat2) * Math.cos(lon2), Math.cos(lat2) * Math.sin(lon2), Math.sin(lat2)];
+        const dot = Math.max(-1, Math.min(1, v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]));
+        const omega = Math.acos(dot);
+
+        if (omega < 1e-5) return [p1, p2];
+
+        const sinOmega = Math.sin(omega);
+        const pts = [];
+        let prevLon = null;
+        for (let i = 0; i <= numSteps; i++) {
+            const t = i / numSteps;
+            const a = Math.sin((1 - t) * omega) / sinOmega;
+            const b = Math.sin(t * omega) / sinOmega;
+            const x = a * v1[0] + b * v2[0];
+            const y = a * v1[1] + b * v2[1];
+            const z = a * v1[2] + b * v2[2];
+            const lat = toDeg(Math.atan2(z, Math.sqrt(x * x + y * y)));
+            let lon = toDeg(Math.atan2(y, x));
+            if (prevLon !== null) {
+                while (lon - prevLon > 180) lon -= 360;
+                while (lon - prevLon < -180) lon += 360;
+            } else if (p1[1] > 180 && lon < 0) {
+                lon += 360;
+            }
+            prevLon = lon;
+            pts.push([lat, lon]);
+        }
+        return pts;
+    },
+
+    formatDMS(lat, lng) {
+        let normLng = ((lng + 180) % 360 + 360) % 360 - 180;
+        function toDms(val, padDeg) {
+            const totalSec = Math.round(Math.abs(val) * 3600);
+            const d = Math.floor(totalSec / 3600);
+            const m = Math.floor((totalSec % 3600) / 60);
+            const s = totalSec % 60;
+            return `${String(d).padStart(padDeg, '0')}°${String(m).padStart(2, '0')}′${String(s).padStart(2, '0')}″`;
+        }
+        const ns = lat >= 0 ? 'N' : 'S';
+        const ew = normLng >= 0 ? 'E' : 'W';
+        return `${toDms(lat, 2)}${ns} ${toDms(normLng, 3)}${ew}`;
+    },
+
+    formatDecimal(lat, lng) {
+        let normLng = ((lng + 180) % 360 + 360) % 360 - 180;
+        return `${lat.toFixed(4)}°, ${normLng.toFixed(4)}°`;
+    },
+
+    extractFir(rawMessage, code) {
+        const msg = String(rawMessage || '');
+        const qMatch = msg.match(/Q\)\s*([A-Z]{4})\//);
+        if (qMatch) return qMatch[1];
+        const aMatch = msg.match(/\bA\)\s*([A-Z]{4})\b/);
+        if (aMatch) return aMatch[1];
+        const firKnown = msg.match(/\b(ZBPE|ZGZU|ZHWH|ZJSA|ZLHW|ZPKM|ZSHA|ZWUQ|ZYSH|VHHK|VVTS|RPHI|RJJJ|KZAK|VCCF|WIIF|YMMM|WMFC|AYPM|NFFF)\b/);
+        if (firKnown) return firKnown[1];
+        const msaPref = String(code || '').match(/^([\u4e00-\u9fa5]{1,2})航警/);
+        if (msaPref) return `${msaPref[1]}海事`;
+        return '';
+    },
+
+    parseUtcWindows(timeStr) {
+        if (!timeStr || timeStr === 'null' || timeStr === 'undefined') return [];
+        const monthMap = {
+            JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
+            JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11,
+        };
+        const out = [];
+        const segments = String(timeStr).split(';');
+        const re = /(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})\s+UNTIL\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})/;
+
+        function fmtBjt(ms) {
+            const d = new Date(ms + 8 * 3600 * 1000);
+            const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+            const da = String(d.getUTCDate()).padStart(2, '0');
+            const hh = String(d.getUTCHours()).padStart(2, '0');
+            const mm = String(d.getUTCMinutes()).padStart(2, '0');
+            return { y: d.getUTCFullYear(), md: `${mo}-${da}`, hm: `${hh}:${mm}` };
+        }
+
+        function fmtUtc(ms) {
+            const d = new Date(ms);
+            const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+            const da = String(d.getUTCDate()).padStart(2, '0');
+            const hh = String(d.getUTCHours()).padStart(2, '0');
+            const mm = String(d.getUTCMinutes()).padStart(2, '0');
+            return { md: `${mo}-${da}`, hm: `${hh}:${mm}Z` };
+        }
+
+        for (const seg of segments) {
+            const m = seg.trim().match(re);
+            if (!m) continue;
+            const [, d1, mon1, h1, m1, y1, d2, mon2, h2, m2, y2] = m;
+            const mo1 = monthMap[mon1.toUpperCase()];
+            const mo2 = monthMap[mon2.toUpperCase()];
+            if (mo1 === undefined || mo2 === undefined) continue;
+            const startMs = Date.UTC(+y1, mo1, +d1, +h1, +m1);
+            const endMs = Date.UTC(+y2, mo2, +d2, +h2, +m2);
+            if (isNaN(startMs) || isNaN(endMs) || startMs <= 0) continue;
+
+            const sb = fmtBjt(startMs);
+            const eb = fmtBjt(endMs);
+            const su = fmtUtc(startMs);
+            const eu = fmtUtc(endMs);
+            const bjtCompact = sb.md === eb.md
+                ? `${sb.md} ${sb.hm}~${eb.hm} UTC+8`
+                : `${sb.md} ${sb.hm} ~ ${eb.md} ${eb.hm} UTC+8`;
+            const utcCompact = su.md === eu.md
+                ? `${su.md} ${su.hm}~${eu.hm}`
+                : `${su.md} ${su.hm} ~ ${eu.md} ${eu.hm}`;
+
+            out.push({ startMs, endMs, bjtCompact, utcCompact });
+        }
+        return out;
+    },
+
+    evaluateWindowState(windows, nowMs = Date.now()) {
+        if (!windows || windows.length === 0) {
+            return {
+                state: 'unknown',
+                badgeText: '时间待定',
+                badgeClass: 'win-expired',
+                sortRank: 3,
+                sortTimeMs: Infinity,
+                activeOrNextWin: null,
+                altCount: 0,
+            };
+        }
+
+        const sorted = windows.slice().sort((a, b) => a.startMs - b.startMs);
+        const activeWin = sorted.find(w => nowMs >= w.startMs && nowMs <= w.endMs);
+        if (activeWin) {
+            const remSec = Math.max(0, Math.floor((activeWin.endMs - nowMs) / 1000));
+            const hh = String(Math.floor(remSec / 3600)).padStart(2, '0');
+            const mm = String(Math.floor((remSec % 3600) / 60)).padStart(2, '0');
+            const ss = String(remSec % 60).padStart(2, '0');
+            return {
+                state: 'active',
+                badgeText: `● 生效中 · 剩 ${hh}:${mm}:${ss}`,
+                badgeClass: 'win-active',
+                sortRank: 0,
+                sortTimeMs: activeWin.startMs,
+                activeOrNextWin: activeWin,
+                altCount: Math.max(0, sorted.length - 1),
+            };
+        }
+
+        const nextWin = sorted.find(w => w.startMs > nowMs);
+        if (nextWin) {
+            const diffSec = Math.max(0, Math.floor((nextWin.startMs - nowMs) / 1000));
+            if (diffSec <= 24 * 3600) {
+                const hh = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+                const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+                const ss = String(diffSec % 60).padStart(2, '0');
+                return {
+                    state: 'soon',
+                    badgeText: `T-${hh}:${mm}:${ss}`,
+                    badgeClass: 'win-soon',
+                    sortRank: 1,
+                    sortTimeMs: nextWin.startMs,
+                    activeOrNextWin: nextWin,
+                    altCount: Math.max(0, sorted.length - 1),
+                };
+            }
+            const days = Math.floor(diffSec / 86400);
+            const hours = Math.floor((diffSec % 86400) / 3600);
+            return {
+                state: 'upcoming',
+                badgeText: `待生效 · T-${days}d ${String(hours).padStart(2, '0')}h`,
+                badgeClass: 'win-upcoming',
+                sortRank: 2,
+                sortTimeMs: nextWin.startMs,
+                activeOrNextWin: nextWin,
+                altCount: Math.max(0, sorted.length - 1),
+            };
+        }
+
+        const lastWin = sorted[sorted.length - 1];
+        return {
+            state: 'expired',
+            badgeText: '已结束',
+            badgeClass: 'win-expired',
+            sortRank: 4,
+            sortTimeMs: -lastWin.endMs,
+            activeOrNextWin: sorted[0],
+            altCount: Math.max(0, sorted.length - 1),
+        };
+    },
+
+    findNearestLaunchSite(centroids) {
+        if (!centroids || centroids.length === 0) return null;
+
+        // Multi-zone window: enforce ballistic azimuth collinearity (< 30 deg turn)
+        if (centroids.length >= 2) {
+            let bestAligned = null;
+            for (const site of LAUNCH_SITES_DATA) {
+                const ordered = centroids
+                    .slice()
+                    .sort((a, b) => this.haversineKm(site.lat, site.lng, a[0], a[1]) - this.haversineKm(site.lat, site.lng, b[0], b[1]));
+                const d0 = this.haversineKm(site.lat, site.lng, ordered[0][0], ordered[0][1]);
+                if (d0 > 3200) continue;
+                const azSiteToFirst = this.initialBearingDeg(site.lat, site.lng, ordered[0][0], ordered[0][1]);
+                const azInterZone = this.initialBearingDeg(ordered[0][0], ordered[0][1], ordered[1][0], ordered[1][1]);
+                const angDiff = Math.abs(((azSiteToFirst - azInterZone + 540) % 360) - 180);
+                if (angDiff > 30) continue;
+                const score = d0 + angDiff * 35;
+                if (!bestAligned || score < bestAligned.score) {
+                    bestAligned = {
+                        site,
+                        distKm: d0,
+                        azimuthDeg: azInterZone,
+                        dirZh: this.bearingToZh(azInterZone),
+                        score,
+                    };
+                }
+            }
+            return bestAligned;
+        }
+
+        // Single-zone window: match closest domestic launch site within 2600 km
+        let bestSingle = null;
+        const c = centroids[0];
+        for (const site of LAUNCH_SITES_DATA) {
+            const dist = this.haversineKm(site.lat, site.lng, c[0], c[1]);
+            if (dist <= 2600 && (!bestSingle || dist < bestSingle.distKm)) {
+                const az = this.initialBearingDeg(site.lat, site.lng, c[0], c[1]);
+                bestSingle = { site, distKm: dist, azimuthDeg: az, dirZh: this.bearingToZh(az) };
+            }
+        }
+        return bestSingle;
+    },
+
+    inferClusterHeadline(centroids, zoneCount, sampleFir) {
+        const nearest = this.findNearestLaunchSite(centroids);
+        const countLabel = `${zoneCount} 片区域`;
+        if (nearest) {
+            const prefix = (nearest.site.id === 'wc' || nearest.site.id === 'hncs') ? '文昌' : nearest.site.shortName;
+            return `${prefix} · ${nearest.dirZh}向 · ${countLabel}`;
+        }
+        if (centroids && centroids.length >= 2) {
+            const az = this.initialBearingDeg(centroids[0][0], centroids[0][1], centroids[centroids.length - 1][0], centroids[centroids.length - 1][1]);
+            return `${sampleFir ? sampleFir + ' · ' : ''}${this.bearingToZh(az)}向 · ${countLabel}`;
+        }
+        if (sampleFir) {
+            return `${sampleFir} 落区 · ${countLabel}`;
+        }
+        return `航天落区 · ${countLabel}`;
+    },
+
+    buildGeoJSON(meta) {
+        const ring = (meta.latlngs || []).map(pt => {
+            let lng = pt[1];
+            if (lng > 180) lng -= 360;
+            return [Number(lng.toFixed(6)), Number(pt[0].toFixed(6))];
+        });
+        if (ring.length >= 3 && (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1])) {
+            ring.push([ring[0][0], ring[0][1]]);
+        }
+        const feature = {
+            type: 'Feature',
+            properties: {
+                code: meta.code || 'UNKNOWN',
+                source: meta.source || '',
+                fir: meta.fir || '',
+                altitude: meta.altitude || '',
+                time_utc: meta.time || '',
+                area_km2: meta.areaKm2 ? Number(meta.areaKm2.toFixed(2)) : 0,
+            },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [ring],
+            },
+        };
+        return JSON.stringify(feature, null, 2);
+    },
+};
+
+window.AeroGeo = AeroGeo;
+
+// ==========================================================================
+// SVG Hatch Pattern & Tactical Glow Injection
+// ==========================================================================
+
+function ensureSvgDefs() {
+    if (!map) return null;
+    const overlayPane = map.getPane('overlayPane');
+    if (!overlayPane) return null;
+    const svg = overlayPane.querySelector('svg');
+    if (!svg) return null;
+
+    let defs = svg.querySelector('defs#hudTacticalDefs');
+    if (!defs) {
+        const ns = 'http://www.w3.org/2000/svg';
+        defs = document.createElementNS(ns, 'defs');
+        defs.setAttribute('id', 'hudTacticalDefs');
+        svg.insertBefore(defs, svg.firstChild);
+    }
+    return defs;
+}
+
+function getOrCreateHatchUrl(hexColor, variant = 'aero') {
+    const cleanHex = normalizeHex6(hexColor);
+    const id = `hatch-${variant}-${cleanHex.slice(1)}`;
+    const defs = ensureSvgDefs();
+    if (!defs) return cleanHex;
+
+    if (!defs.querySelector(`#${id}`)) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const pattern = document.createElementNS(ns, 'pattern');
+        pattern.setAttribute('id', id);
+        pattern.setAttribute('width', variant === 'marine' ? '10' : '8');
+        pattern.setAttribute('height', variant === 'marine' ? '10' : '8');
+        pattern.setAttribute('patternTransform', variant === 'archive' ? 'rotate(-45 0 0)' : 'rotate(45 0 0)');
+        pattern.setAttribute('patternUnits', 'userSpaceOnUse');
+
+        const baseRect = document.createElementNS(ns, 'rect');
+        baseRect.setAttribute('width', '10');
+        baseRect.setAttribute('height', '10');
+        baseRect.setAttribute('fill', cleanHex);
+        baseRect.setAttribute('fill-opacity', currentBasemapMode === 'light' ? '0.26' : '0.20');
+
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', '0');
+        line.setAttribute('y1', '0');
+        line.setAttribute('x2', '0');
+        line.setAttribute('y2', '10');
+        line.setAttribute('stroke', cleanHex);
+        line.setAttribute('stroke-width', variant === 'marine' ? '1.6' : '1.3');
+        line.setAttribute('stroke-opacity', currentBasemapMode === 'light' ? '0.58' : '0.52');
+
+        pattern.appendChild(baseRect);
+        pattern.appendChild(line);
+        defs.appendChild(pattern);
+    }
+    return `url(#${id})`;
+}
+
+function applyPolygonTacticalPattern(poly, hexColor, sourceKind = 'aero', isHovered = false) {
+    if (!poly) return;
+    const pathEl = poly.getElement ? poly.getElement() : poly._path;
+    if (!pathEl) return;
+    const variant = `${sourceKind}-${currentBasemapMode}`;
+    const fillUrl = getOrCreateHatchUrl(hexColor, variant);
+    pathEl.setAttribute('fill', fillUrl);
+    pathEl.setAttribute('fill-opacity', isHovered ? '1' : '0.92');
+    pathEl.style.filter = isHovered
+        ? `drop-shadow(0 0 8px ${normalizeHex6(hexColor)})`
+        : currentBasemapMode === 'light'
+            ? 'none'
+            : `drop-shadow(0 0 3px ${normalizeHex6(hexColor)}66)`;
+}
+
+// ==========================================================================
+// Clipboard Copy Helper
+// ==========================================================================
+
+function handleCopy(text, label = '内容') {
+    const str = String(text || '');
+    if (!str) {
+        showNotification(`无可复制的${label}`, 'warning');
+        return;
+    }
+
+    function fallbackCopy() {
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.setAttribute('readonly', '');
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, str.length);
+        let ok = false;
+        try {
+            ok = document.execCommand('copy');
+        } catch (_e) {
+            ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+    }
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(str).then(
+            () => showNotification(`已复制${label}到剪贴板`, 'success'),
+            () => {
+                if (fallbackCopy()) showNotification(`已复制${label}到剪贴板`, 'success');
+                else showNotification('复制受限，请手动选择复制', 'error');
+            }
+        );
+    } else if (fallbackCopy()) {
+        showNotification(`已复制${label}到剪贴板`, 'success');
+    } else {
+        showNotification('复制受限，请手动选择复制', 'error');
     }
 }
 
-// 初始化地图
-makeMap();
+// ==========================================================================
+// Map Initialization, Basemap 3-Mode Switcher & Live Cursor Readout
+// ==========================================================================
+
+function getHudFitOptions(maxZoom = 7) {
+    const drawerOpen = document.body.classList.contains('drawer-open');
+    if (window.innerWidth <= 768) {
+        const sheetH = drawerOpen ? Math.round(window.innerHeight * 0.46) : 60;
+        return {
+            paddingTopLeft: [24, 68],
+            paddingBottomRight: [24, sheetH + 56],
+            maxZoom,
+            duration: 0.65,
+        };
+    }
+    return {
+        paddingTopLeft: [56, 72],
+        paddingBottomRight: drawerOpen ? [420, 72] : [56, 72],
+        maxZoom,
+        duration: 0.65,
+    };
+}
+
+function getHudPopupAutoPanPadding() {
+    const drawerOpen = document.body.classList.contains('drawer-open');
+    if (window.innerWidth <= 768) {
+        return {
+            autoPanPaddingTopLeft: L.point(14, 64),
+            autoPanPaddingBottomRight: L.point(14, Math.round(window.innerHeight * 0.48)),
+        };
+    }
+    return {
+        autoPanPaddingTopLeft: L.point(24, 68),
+        autoPanPaddingBottomRight: L.point(drawerOpen ? 406 : 24, 64),
+    };
+}
+
 function makeMap() {
-    // 创建Leaflet地图
     map = L.map('allmap', {
-        center: [36, 103],
-        zoom: 6,
-        minZoom: 3,
-        zoomControl: false,  // 关闭默认缩放控件，稍后添加到右下角
-        attributionControl: false  // 关闭默认版权控件
+        center: [29.5, 113.5],
+        zoom: 5,
+        minZoom: 2,
+        maxZoom: 18,
+        zoomControl: false,
+        attributionControl: false,
+        worldCopyJump: false,
     });
 
+    const syncZoomAttr = () => {
+        document.body.setAttribute('data-low-zoom', map.getZoom() <= 5 ? '1' : '0');
+    };
+    syncZoomAttr();
+    map.on('zoomend', syncZoomAttr);
+
     map.getPane('overlayPane').style.zIndex = 400;
-    map.getPane('markerPane').style.zIndex = 350;   // 在落区多边形下
+    map.getPane('markerPane').style.zIndex = 430;
 
-    // 添加缩放控件到右下角
-    L.control.zoom({
-        position: 'bottomright'
-    }).addTo(map);
-
-    // 添加自定义版权信息
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.control.scale({ metric: true, imperial: false, position: 'bottomright' }).addTo(map);
     L.control.attribution({
         position: 'bottomright',
-        prefix: 'NOTAM落区绘制工具 by 叁点壹肆壹伍 | <a href="https://leafletjs.cn" target="_blank">Leaflet</a>'
+        prefix: 'NOTAMS 航图态势台 | <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>',
     }).addTo(map);
 
-    // 添加比例尺
-    L.control.scale({
-        metric: true,
-        imperial: false,
-        position: 'bottomleft'
-    }).addTo(map);
+    trajectoryLayerGroup = L.layerGroup().addTo(map);
 
-    // 添加图层切换控件
-    addLayerControl();
-
-    if (!currentBaseLayer) {
-        addMapLayers(currentMapProvider);
-    }
-
-    // 初始化发射场标记
+    setBasemapMode('dark', true);
     siteInit();
+    initCursorReadout();
 }
 
-// 添加地图图层
-function addMapLayers(provider) {
+function setBasemapMode(mode, isInitial = false) {
+    if (!['dark', 'light', 'satellite'].includes(mode)) return;
+    currentBasemapMode = mode;
+    document.body.setAttribute('data-basemap', mode);
+
+    document.querySelectorAll('.dock-seg-btn[data-basemap]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.basemap === mode);
+    });
+
     if (currentBaseLayer) {
         map.removeLayer(currentBaseLayer);
+        currentBaseLayer = null;
     }
     if (currentAnnoLayer) {
         map.removeLayer(currentAnnoLayer);
-    }
-    var baseConfig = tileLayers[provider];
-    if (baseConfig) {
-        var tileUrl = baseConfig.url;
-        
-        if (provider.startsWith('tianditu')) {
-            var tdtKeys = [
-                'ad322867b18949f56e94e4fca2cfdfa2',
-            ];
-            var randomKey = tdtKeys[Math.floor(Math.random() * tdtKeys.length)];
-            tileUrl += randomKey;
-        }
-
-        currentBaseLayer = L.tileLayer(tileUrl, baseConfig.options);
-        if (provider === 'tianditu_vec') {
-            var annoConfig = tileLayers.tianditu_vec_anno;
-            currentAnnoLayer = L.tileLayer(annoConfig.url + randomKey, annoConfig.options).addTo(map);
-        } else if (provider === 'tianditu_img') {
-            var annoConfig = tileLayers.tianditu_img_anno;
-            currentAnnoLayer = L.tileLayer(annoConfig.url + randomKey, annoConfig.options).addTo(map);
-        } else if (provider === 'gaode_img') {
-            var annoConfig = tileLayers.gaode_img_anno;
-            currentAnnoLayer = L.tileLayer(annoConfig.url, annoConfig.options).addTo(map);
-        }
-    }
-}
-
-// 添加图层切换控件
-function addLayerControl() {
-    var gaodeVecLayer = L.tileLayer(tileLayers.gaode_vec.url, tileLayers.gaode_vec.options);
-    var gaodeImgLayer = L.tileLayer(tileLayers.gaode_img.url, tileLayers.gaode_img.options);
-    
-    var baseMaps = {
-        "矢量图层": gaodeVecLayer,
-        "卫星图层": gaodeImgLayer,
-    };
-    // baseMaps["天地图"] = L.tileLayer(tileLayers.tianditu_vec.url + 'ad322867b18949f56e94e4fca2cfdfa2', tileLayers.tianditu_vec.options);
-    // baseMaps["天地图卫星"] = L.tileLayer(tileLayers.tianditu_img.url + 'ad322867b18949f56e94e4fca2cfdfa2', tileLayers.tianditu_img.options);
-
-    if (currentMapProvider === 'gaode_vec') {
-        currentBaseLayer = gaodeVecLayer;
-    } else if (currentMapProvider === 'gaode_img') {
-        currentBaseLayer = gaodeImgLayer;
-    }
-    if (currentBaseLayer) {
-        currentBaseLayer.addTo(map);
+        currentAnnoLayer = null;
     }
 
-    L.control.layers(baseMaps, null, {
-        position: 'topright',
-        collapsed: false  // 默认展开图层控件
-    }).addTo(map);
+    if (mode === 'satellite') {
+        currentBaseLayer = L.tileLayer(TILE_SOURCES.gaode_img.url, TILE_SOURCES.gaode_img.options).addTo(map);
+        currentAnnoLayer = L.tileLayer(TILE_SOURCES.gaode_img_anno.url, TILE_SOURCES.gaode_img_anno.options).addTo(map);
+    } else {
+        currentBaseLayer = L.tileLayer(TILE_SOURCES.gaode_vec.url, TILE_SOURCES.gaode_vec.options).addTo(map);
+    }
 
+    currentColorPool = PALETTES[mode] || PALETTES.dark;
+    currentColor_idx = 0;
 
-    map.on('baselayerchange', function(e) {
-        // 判断切换到了哪个图层
-        var isVector = (e.name === "矢量图层");
-        currentMapProvider = isVector ? 'gaode_vec' : 'gaode_img';
-        
-        // 切换颜色池
-        switchColorPool(isVector);
-        
-        // 重新分配颜色并重绘航警
+    if (!isInitial) {
         if (dict && dict.CLASSIFY) {
-            assignGroupColors(dict.CLASSIFY);
+            assignGroupColors(dict.CLASSIFY, true);
             redrawAllNotams();
         }
-        
-        console.log('切换到:', e.name, '使用颜色池:', isVector ? '深色系' : '鲜艳系');
+        if (typeof archiveDict !== 'undefined' && archiveDict && archiveDict.CLASSIFY && typeof assignArchiveGroupColors === 'function') {
+            assignArchiveGroupColors(archiveDict.CLASSIFY, true);
+            drawAllArchiveNotams();
+        }
+        if (typeof refreshManualPolygonStyles === 'function') {
+            refreshManualPolygonStyles();
+        }
+        if (typeof updateSidebar === 'function') {
+            updateSidebar();
+        }
+        rebuildTrajectoryGuides();
+    }
+}
+
+function initCursorReadout() {
+    const dmsEl = document.getElementById('coordDms');
+    const decEl = document.getElementById('coordDec');
+    const tagEl = document.getElementById('coordModeTag');
+    const btn = document.getElementById('coordReadout');
+
+    function renderCoord(latlng, modeLabel) {
+        if (!latlng || !dmsEl || !decEl) return;
+        lastCursorLatLng = latlng;
+        if (tagEl) tagEl.textContent = modeLabel;
+        dmsEl.textContent = AeroGeo.formatDMS(latlng.lat, latlng.lng);
+        decEl.textContent = AeroGeo.formatDecimal(latlng.lat, latlng.lng);
+    }
+
+    renderCoord(map.getCenter(), 'CTR');
+
+    map.on('mousemove', e => renderCoord(e.latlng, 'PTR'));
+    map.on('mouseout', () => renderCoord(map.getCenter(), 'CTR'));
+    map.on('moveend', () => {
+        if (tagEl && tagEl.textContent === 'CTR') {
+            renderCoord(map.getCenter(), 'CTR');
+        }
     });
+
+    if (btn) {
+        btn.addEventListener('click', () => {
+            const pt = lastCursorLatLng || map.getCenter();
+            const text = `${AeroGeo.formatDMS(pt.lat, pt.lng)} (${AeroGeo.formatDecimal(pt.lat, pt.lng)})`;
+            handleCopy(text, '经纬度坐标');
+        });
+    }
 }
 
-function redrawAllNotams() {
-    if (!dict || dict.NUM === 0) return;
-    
-    var currentVisibleState = Object.assign({}, visibleState);
-    
-    // 只重绘自动航警，不影响历史航警
-    for (let i = 0; i < polygonAuto.length; i++) {
-        if (polygonAuto[i]) {
-            map.removeLayer(polygonAuto[i]);
-        }
-    }
-    polygonAuto = [];
-    originalPolygonStyles = {};  // 清除缓存的样式
-    
-    for (var i = 0; i < dict.NUM; i++) {
-        var color = getColorForCode(dict.CODE[i]);
-        drawNot(dict.COORDINATES[i], dict.TIME[i], dict.CODE[i], dict.ALTITUDE[i], i, color, 0, dict.RAWMESSAGE[i], dict.SOURCE?.[i] || 'DINS');
-        
-        if (currentVisibleState[i] === false && polygonAuto[i]) {
-            map.removeLayer(polygonAuto[i]);
-        }
-    }
-    
-    visibleState = currentVisibleState;
+// ==========================================================================
+// High-DPI Vector SVG Launch Sites & Recovery Landing Zones
+// ==========================================================================
+
+function createSiteSvgHtml(label, kind = 'launch') {
+    const accent = kind === 'landing' ? '#34d399' : kind === 'seaport' ? '#38bdf8' : '#22d3ee';
+    const innerGlyph = kind === 'landing'
+        ? `<circle cx="16" cy="16" r="4.2" stroke="${accent}" stroke-width="1.8" fill="none"/>
+           <path d="M16 7v4M16 21v4M7 16h4M21 16h4" stroke="${accent}" stroke-width="1.6" stroke-linecap="round"/>`
+        : `<path d="M16 7.2L20.2 21.2L16 18.4L11.8 21.2L16 7.2Z" fill="#f8fafc" stroke="${accent}" stroke-width="1.2" stroke-linejoin="round"/>`;
+
+    const labelCls = kind === 'landing' ? 'site-pin-label landing-label' : 'site-pin-label';
+    return `
+        <div class="site-pin-wrap">
+            <svg class="site-pin-svg" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="16" cy="16" r="13" fill="rgba(8, 13, 24, 0.86)" stroke="${accent}" stroke-width="1.5" stroke-opacity="0.85"/>
+                <circle cx="16" cy="16" r="9.8" stroke="${accent}" stroke-width="0.9" stroke-opacity="0.35" stroke-dasharray="2.5 2.5"/>
+                ${innerGlyph}
+            </svg>
+            <span class="${labelCls}">${label}</span>
+        </div>
+    `;
 }
 
-// 初始化发射场标记
+function buildSitePopupHtml(site, isLanding = false) {
+    const roleTag = isLanding ? '一子级回收着陆场' : site.seaPort ? '海上发射母港' : '航天发射场';
+    const roleClass = isLanding ? 'src-manual' : 'src-faa';
+    const dms = AeroGeo.formatDMS(site.lat, site.lng);
+    return `
+        <div class="hud-popup-card">
+            <div class="hud-popup-head">
+                <span class="hud-popup-code">${site.name}</span>
+                <span class="src-pill ${roleClass}">${roleTag}</span>
+            </div>
+            <div class="hud-popup-section">
+                <div class="hud-sec-label">
+                    <span>${site.code}</span>
+                    ${site.url ? `<a href="${site.url}" target="_blank" rel="noopener">百科详情 ↗</a>` : ''}
+                </div>
+                <div class="hud-time-box">
+                    <div>${site.desc}</div>
+                    <div class="hud-time-utc mono-num">坐标：${dms}</div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
 function siteInit() {
-    var screen_width = window.innerWidth || document.documentElement.clientWidth || document.body.clientWidth;
-    if (screen_width > 1000) screen_width = 1000;
-    var opt_width = screen_width / 3 < 100 ? 100 : screen_width / 3;
+    launchSiteMarkers = [];
+    landingZoneMarkers = [];
 
-    var sites = [
-        {
-            name: '酒泉卫星发射中心',
-            lat: 40.96806,
-            lng: 100.27806,
-            icon: '/statics/launch.png',
-            content: "<b><large>甘肃酒泉</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/酒泉卫星发射中心' target='_blank' style='text-decoration: none; font-weight: bold;'>酒泉卫星发射中心</a>（Jiuquan Satellite Launch Center，JSLC，又称东风航天城）</b>，是中国创建最早、规模最大的综合型导弹、卫星发射中心，也是中国目前唯一的载人航天发射场。"
-        },
-        {
-            name: '西昌卫星发射中心',
-            lat: 28.24556,
-            lng: 102.02667,
-            icon: '/statics/launch.png',
-            content: "<b><large>四川西昌</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/西昌卫星发射中心' target='_blank' style='text-decoration: none; font-weight: bold;'>西昌卫星发射中心</a>（Xichang Satellite Launch Center，XSLC）</b>始建于1970年，于1982年交付使用，自1984年1月发射中国第一颗通信卫星以来，到如今已进行国内外卫星发射超过百次。"
-        },
-        {
-            name: '太原卫星发射中心',
-            lat: 38.84861,
-            lng: 111.60778,
-            icon: '/statics/launch.png',
-            content: "<b><large>山西太原</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/太原卫星发射中心' target='_blank' style='text-decoration: none; font-weight: bold;'>太原卫星发射中心</a>（Taiyuan Satellite Launch Center, TSLC）</b>，位于山西省忻州市岢岚县北18公里处，是中国试验卫星、应用卫星和运载火箭发射试验基地之一。"
-        },
-        {
-            name: '文昌航天发射场',
-            lat: 19.614379-0.004,
-            lng: 110.950996+0.004,
-            icon: '/statics/launch.png',
-            content: "<b><large>海南文昌</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/文昌航天发射场' target='_blank' style='text-decoration: none; font-weight: bold;'>文昌航天发射场</a>" +
-                "（Wenchang Spacecraft Launch Site, WSLS）</b>位于中国海南省文昌市，是中国首座滨海航天发射场，也是世界现有的少数低纬度航天发射场之一。"
-        }, 
-        {
-            name: '海南商业航天发射场',
-            lat: 19.596983-0.004,
-            lng: 110.930836+0.004,
-            icon: '/statics/launch.png',
-            content: "<b><large>海南文昌</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/海南商业航天发射场' target='_blank' style='text-decoration: none; font-weight: bold;'>海南商业航天发射场</a>（Hainan Commercial Spacecraft Launch Site）</b>，是我国首个开工建设的商业航天发射场，由海南国际商业航天发射有限公司投建，致力于打造国际一流、市场化运营的航天发射场，进一步提升我国民商运载火箭发射能力。"
-        },
-        {
-            name: '海阳东方航天港',
-            lat: 36.688761,
-            lng: 121.259377,
-            icon: '/statics/launch1.png',
-            content: "<b><large>山东海阳</large></b><br>" +
-                "<b><a href='https://baike.baidu.com/item/中国东方航天港' target='_blank' style='text-decoration: none; font-weight: bold;'>海阳东方航天港</a>（Haiyang Oriental Spaceport）</b>是中国唯一一个运载火箭海上发射母港。"
-        }
-    ];
-
-    sites.forEach(function(site) {
-        // 跳过海南的两个发射场，单独处理
-        if (site.name === '文昌航天发射场' || site.name === '海南商业航天发射场') {
-            return;
-        }
-        drawLaunchsite(site.lat, site.lng, site.name, site.content, site.icon);
+    LAUNCH_SITES_DATA.forEach(site => {
+        if (site.id === 'wc' || site.id === 'hncs') return;
+        const icon = L.divIcon({
+            className: 'aero-site-marker',
+            html: createSiteSvgHtml(site.shortName, site.seaPort ? 'seaport' : 'launch'),
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -14],
+        });
+        const marker = L.marker([site.lat, site.lng], { icon }).bindPopup(buildSitePopupHtml(site, false), {
+            className: 'hud-map-popup',
+            maxWidth: 320,
+        });
+        if (sitesVisible) marker.addTo(map);
+        launchSiteMarkers.push(marker);
     });
 
-    // 初始化海南发射场标记（根据缩放级别决定合并或分离）
-    initHainanSites(sites);
-    
-    // 监听地图缩放事件，动态切换海南发射场显示模式
-    map.on('zoomend', function() {
-        updateHainanSitesDisplay(sites);
-    });
+    initHainanSites();
+    map.on('zoomend', updateHainanSitesDisplay);
 
-    var landingZones = [
-        {
-            name: '蓝箭航天火箭回收着陆场',
-            //38.445084, 103.480743
-            lat: 38.445084,
-            lng: 103.480743,
-            icon: '/statics/land1.png',
-            content: "<b><large>甘肃民勤</large></b><br>" +
-                "<b>蓝箭航天火箭回收着陆场</b>，位于甘肃武威市民勤县境内，是蓝箭航天用于其可回收运载火箭朱雀三号的着陆场。"
-        },
-        {
-            name: 'CZ-12A火箭回收着陆场',
-            //39°02'38.4"N 101°55'22.8"E
-            lat: 39.043999,
-            lng: 101.922999,
-            icon: '/statics/land2.png',
-            content: "<b><large>甘肃民勤</large></b><br>" +
-                "<b>CZ-12A火箭回收着陆场</b>，位于甘肃武威市民勤县境内，是用于CZ-12A等运载火箭一级回收的着陆场。"
-        }
-    ];
-
-    landingZones.forEach(function(landingZone) {
-        drawLandingZone(landingZone.lat, landingZone.lng, landingZone.name, landingZone.content, landingZone.icon);
+    LANDING_ZONES_DATA.forEach(lz => {
+        const icon = L.divIcon({
+            className: 'aero-site-marker',
+            html: createSiteSvgHtml(lz.shortName, 'landing'),
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -14],
+        });
+        const marker = L.marker([lz.lat, lz.lng], { icon }).bindPopup(buildSitePopupHtml(lz, true), {
+            className: 'hud-map-popup',
+            maxWidth: 320,
+        });
+        if (sitesVisible) marker.addTo(map);
+        landingZoneMarkers.push(marker);
     });
 }
 
-// 绘制发射场标记
-function drawLaunchsite(lat, lng, title, content, iconUrl) {
-    var icon = L.icon({
-        iconUrl: iconUrl,
-        iconSize: iconUrl.includes('launch1') ? [22, 22] : [22, 22],
-        iconAnchor: iconUrl.includes('launch1') ? [11, 11] : [11, 11],
-        popupAnchor: [0, -40]
-    });
+function initHainanSites() {
+    const wc = LAUNCH_SITES_DATA.find(s => s.id === 'wc');
+    const hncs = LAUNCH_SITES_DATA.find(s => s.id === 'hncs');
+    if (!wc || !hncs) return;
 
-    var marker = L.marker([lat, lng], {
-        icon: icon
-    }).addTo(map);
-    
-    marker.bindPopup(content, {
-        maxWidth: 300,
-        className: 'launch-site-popup'
-    });
+    const cLat = (wc.lat + hncs.lat) / 2;
+    const cLng = (wc.lng + hncs.lng) / 2;
 
-    launchSiteMarkers.push(marker);
+    const mergedPopup = `
+        <div class="hud-popup-card">
+            <div class="hud-popup-head">
+                <span class="hud-popup-code">文昌航天发射场群</span>
+                <span class="src-pill src-faa">国家 + 商业双场区</span>
+            </div>
+            <div class="hud-popup-section">
+                <div class="hud-sec-label">
+                    <span>WSLS & HCSLS · 放大地图可查看独立工位</span>
+                    <a href="${wc.url}" target="_blank" rel="noopener">文昌百科 ↗</a>
+                </div>
+                <div class="hud-time-box">
+                    <div><b>文昌航天发射场：</b>${wc.desc}</div>
+                    <div style="margin-top:5px;"><b>海南商业航天发射场：</b>${hncs.desc}</div>
+                    <div class="hud-time-utc mono-num">中心：${AeroGeo.formatDMS(cLat, cLng)}</div>
+                </div>
+            </div>
+        </div>
+    `;
+
+    hainanMergedMarker = L.marker([cLat, cLng], {
+        icon: L.divIcon({
+            className: 'aero-site-marker',
+            html: createSiteSvgHtml('文昌发射场群', 'launch'),
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -14],
+        }),
+    }).bindPopup(mergedPopup, { className: 'hud-map-popup', maxWidth: 330 });
+
+    const wcMarker = L.marker([wc.lat, wc.lng], {
+        icon: L.divIcon({
+            className: 'aero-site-marker',
+            html: createSiteSvgHtml(wc.shortName, 'launch'),
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -14],
+        }),
+    }).bindPopup(buildSitePopupHtml(wc, false), { className: 'hud-map-popup', maxWidth: 320 });
+
+    const hncsMarker = L.marker([hncs.lat, hncs.lng], {
+        icon: L.divIcon({
+            className: 'aero-site-marker',
+            html: createSiteSvgHtml(hncs.shortName, 'launch'),
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -14],
+        }),
+    }).bindPopup(buildSitePopupHtml(hncs, false), { className: 'hud-map-popup', maxWidth: 320 });
+
+    hainanSeparateMarkers = [wcMarker, hncsMarker];
+    updateHainanSitesDisplay();
 }
 
-function drawLandingZone(lat, lng, title, content, iconUrl){
-    var icon = L.icon({
-        iconUrl: iconUrl,
-        iconSize: [20, 20],
-        iconAnchor: [10, 10],
-        popupAnchor: [0, -40]
-    });
-    var marker = L.marker([lat, lng], {
-        icon: icon
-    }).addTo(map);
-    
-    marker.bindPopup(content, {
-        maxWidth: 300,
-        className: 'launch-site-popup'
-    });
+function updateHainanSitesDisplay() {
+    if (!map) return;
+    if (!sitesVisible) {
+        if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) map.removeLayer(hainanMergedMarker);
+        hainanSeparateMarkers.forEach(m => m && map.hasLayer(m) && map.removeLayer(m));
+        return;
+    }
 
-    landingZoneMarkers.push(marker);
-}
-
-// 初始化海南发射场标记
-function initHainanSites(sites) {
-    const wenchang = sites.find(s => s.name === '文昌航天发射场');
-    const commercial = sites.find(s => s.name === '海南商业航天发射场');
-    
-    if (!wenchang || !commercial) return;
-    
-    // 计算两个发射场的中心点
-    const centerLat = (wenchang.lat + commercial.lat) / 2;
-    const centerLng = (wenchang.lng + commercial.lng) / 2;
-    
-    // 创建合并后的标记（低缩放级别显示）
-    const mergedIcon = L.icon({
-        iconUrl: '/statics/launch.png',
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
-        popupAnchor: [0, -40]
-    });
-    
-    const mergedContent = "<b><large>海南文昌</large></b><br>" +
-        "<b><a href='https://baike.baidu.com/item/文昌航天发射场' target='_blank' style='text-decoration: none; font-weight: bold;'>文昌航天发射场</a>" +
-        "（Wenchang Spacecraft Launch Site, WSLS）</b>位于中国海南省文昌市，是中国首座滨海航天发射场，也是世界现有的少数低纬度航天发射场之一。<br><br>" +
-        "<b><a href='https://baike.baidu.com/item/海南商业航天发射场' target='_blank' style='text-decoration: none; font-weight: bold;'>海南商业航天发射场</a>（Hainan Commercial Spacecraft Launch Site）</b>，" +
-        "是我国首个开工建设的商业航天发射场，由海南国际商业航天发射有限公司投建，致力于打造国际一流、市场化运营的航天发射场，进一步提升我国民商运载火箭发射能力。";
-    
-    hainanMergedMarker = L.marker([centerLat, centerLng], {
-        icon: mergedIcon
-    });
-    
-    hainanMergedMarker.bindPopup(mergedContent, {
-        maxWidth: 300,
-        className: 'launch-site-popup'
-    });
-    
-    // 创建分离的标记（高缩放级别显示）
-    const wenchangIcon = L.icon({
-        iconUrl: '/statics/launch.png',
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
-        popupAnchor: [0, -40]
-    });
-    
-    const wenchangMarker = L.marker([wenchang.lat, wenchang.lng], {
-        icon: wenchangIcon
-    });
-    
-    wenchangMarker.bindPopup(wenchang.content, {
-        maxWidth: 300,
-        className: 'launch-site-popup'
-    });
-    
-    const commercialIcon = L.icon({
-        iconUrl: '/statics/launch.png',
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
-        popupAnchor: [0, -40]
-    });
-    
-    const commercialMarker = L.marker([commercial.lat, commercial.lng], {
-        icon: commercialIcon
-    });
-    
-    commercialMarker.bindPopup(commercial.content, {
-        maxWidth: 300,
-        className: 'launch-site-popup'
-    });
-    
-    hainanSeparateMarkers = [wenchangMarker, commercialMarker];
-    
-    // 根据当前缩放级别决定显示哪个
-    updateHainanSitesDisplay(sites);
-}
-
-// 根据缩放级别更新海南发射场的显示状态
-function updateHainanSitesDisplay(sites) {
-    const currentZoom = map.getZoom();
-    const ZOOM_THRESHOLD = 10; // 缩放级别阈值，大于等于此值时分开显示
-    
-    if (currentZoom >= ZOOM_THRESHOLD) {
-        // 高缩放级别：分开显示
-        if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) {
-            map.removeLayer(hainanMergedMarker);
-        }
-        hainanSeparateMarkers.forEach(marker => {
-            if (!map.hasLayer(marker)) {
-                marker.addTo(map);
-                launchSiteMarkers.push(marker);
-            }
+    const ZOOM_THRESHOLD = 10;
+    if (map.getZoom() >= ZOOM_THRESHOLD) {
+        if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) map.removeLayer(hainanMergedMarker);
+        hainanSeparateMarkers.forEach(m => {
+            if (m && !map.hasLayer(m)) m.addTo(map);
         });
     } else {
-        // 低缩放级别：合并显示
-        hainanSeparateMarkers.forEach(marker => {
-            if (map.hasLayer(marker)) {
-                map.removeLayer(marker);
-                // 从 launchSiteMarkers 中移除
-                const idx = launchSiteMarkers.indexOf(marker);
-                if (idx > -1) {
-                    launchSiteMarkers.splice(idx, 1);
+        hainanSeparateMarkers.forEach(m => {
+            if (m && map.hasLayer(m)) map.removeLayer(m);
+        });
+        if (hainanMergedMarker && !map.hasLayer(hainanMergedMarker)) hainanMergedMarker.addTo(map);
+    }
+}
+
+function setSitesVisibility(visible) {
+    sitesVisible = Boolean(visible);
+    launchSiteMarkers.forEach(m => {
+        if (!m) return;
+        if (sitesVisible) {
+            if (!map.hasLayer(m)) m.addTo(map);
+        } else if (map.hasLayer(m)) {
+            map.removeLayer(m);
+        }
+    });
+    landingZoneMarkers.forEach(m => {
+        if (!m) return;
+        if (sitesVisible) {
+            if (!map.hasLayer(m)) m.addTo(map);
+        } else if (map.hasLayer(m)) {
+            map.removeLayer(m);
+        }
+    });
+    updateHainanSitesDisplay();
+}
+
+// ==========================================================================
+// Great-Circle Trajectory Guide (同窗口多落区大圆航迹引导虚线)
+// ==========================================================================
+
+function setTrajectoryVisibility(visible) {
+    trajectoryVisible = Boolean(visible);
+    rebuildTrajectoryGuides();
+}
+
+function renderClusterGreatCircleGuide(centroids, colorHex) {
+    if (!trajectoryLayerGroup || !centroids || centroids.length < 2) return;
+
+    const nearest = AeroGeo.findNearestLaunchSite(centroids);
+    let ordered = centroids.slice();
+    let originSite = null;
+
+    if (nearest && nearest.distKm <= 3400) {
+        originSite = nearest.site;
+        ordered.sort(
+            (a, b) =>
+                AeroGeo.haversineKm(originSite.lat, originSite.lng, a[0], a[1]) -
+                AeroGeo.haversineKm(originSite.lat, originSite.lng, b[0], b[1])
+        );
+    } else {
+        ordered.sort((a, b) => a[1] - b[1]);
+    }
+
+    const waypoints = originSite ? [[originSite.lat, originSite.lng], ...ordered] : ordered;
+
+    for (let i = 0; i < waypoints.length - 1; i++) {
+        const p1 = waypoints[i];
+        const p2 = waypoints[i + 1];
+        const distKm = AeroGeo.haversineKm(p1[0], p1[1], p2[0], p2[1]);
+        if (distKm < 15 || distKm > 12000) continue;
+
+        const arcPts = AeroGeo.greatCircleArc(p1, p2, 40);
+        const line = L.polyline(arcPts, {
+            color: normalizeHex6(colorHex),
+            weight: i === 0 && originSite ? 1.6 : 2.0,
+            opacity: i === 0 && originSite ? 0.55 : 0.78,
+            dashArray: '6, 6',
+            interactive: false,
+        });
+        trajectoryLayerGroup.addLayer(line);
+
+        // Add subtle azimuth & range badge on the inter-zone trajectory segment
+        if (!originSite || i >= 1) {
+            const mid = arcPts[Math.floor(arcPts.length / 2)];
+            const az = Math.round(AeroGeo.initialBearingDeg(p1[0], p1[1], p2[0], p2[1]));
+            const badge = L.marker(mid, {
+                interactive: false,
+                icon: L.divIcon({
+                    className: 'aero-site-marker',
+                    html: `<div class="traj-midpoint-badge">AZ ${String(az).padStart(3, '0')}° · ${Math.round(distKm)}km</div>`,
+                    iconSize: [96, 18],
+                    iconAnchor: [48, 9],
+                }),
+            });
+            trajectoryLayerGroup.addLayer(badge);
+        }
+    }
+}
+
+function rebuildTrajectoryGuides() {
+    if (!trajectoryLayerGroup) return;
+    trajectoryLayerGroup.clearLayers();
+    if (!trajectoryVisible) return;
+
+    // 1. Live window clusters with >= 2 visible drop zones
+    if (dict && dict.CLASSIFY && dict.NUM > 0) {
+        const codeToIdx = {};
+        dict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
+        for (const [groupKey, codes] of Object.entries(dict.CLASSIFY)) {
+            const centroids = [];
+            for (const c of codes) {
+                const idx = codeToIdx[c];
+                if (idx === undefined || visibleState[idx] === false) continue;
+                const poly = polygonAuto[idx];
+                if (poly && poly._hudMeta && poly._hudMeta.centroid) {
+                    centroids.push(poly._hudMeta.centroid);
                 }
             }
+            if (centroids.length >= 2) {
+                renderClusterGreatCircleGuide(centroids, groupColors[groupKey] || '#22d3ee');
+            }
+        }
+    }
+
+    // 2. Archive clusters with >= 2 visible drop zones
+    if (typeof archiveDict !== 'undefined' && archiveDict && archiveDict.CLASSIFY && archiveDict.NUM > 0) {
+        const codeToIdx = {};
+        archiveDict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
+        for (const [groupKey, codes] of Object.entries(archiveDict.CLASSIFY)) {
+            const centroids = [];
+            for (const c of codes) {
+                const idx = codeToIdx[c];
+                if (idx === undefined || archiveVisibleState[idx] === false) continue;
+                const poly = polygonArchive[idx];
+                if (poly && poly._hudMeta && poly._hudMeta.centroid) {
+                    centroids.push(poly._hudMeta.centroid);
+                }
+            }
+            if (centroids.length >= 2) {
+                renderClusterGreatCircleGuide(centroids, archiveGroupColors[groupKey] || '#a78bfa');
+            }
+        }
+    }
+
+    // 3. Multi-area Manual NOTAM groups sharing baseCode
+    if (typeof manualNotams !== 'undefined' && Array.isArray(manualNotams) && manualNotams.length >= 2) {
+        const byBase = {};
+        manualNotams.forEach(item => {
+            if (manualVisibleState[item.id] === false || !item.polygon || !item.baseCode) return;
+            byBase[item.baseCode] = byBase[item.baseCode] || { color: item.color, centroids: [] };
+            if (item.metrics && item.metrics.centroid) {
+                byBase[item.baseCode].centroids.push(item.metrics.centroid);
+            }
         });
-        if (hainanMergedMarker && !map.hasLayer(hainanMergedMarker)) {
-            hainanMergedMarker.addTo(map);
-            if (!launchSiteMarkers.includes(hainanMergedMarker)) {
-                launchSiteMarkers.push(hainanMergedMarker);
+        Object.values(byBase).forEach(grp => {
+            if (grp.centroids.length >= 2) {
+                renderClusterGreatCircleGuide(grp.centroids, grp.color);
             }
-        }
+        });
     }
 }
 
-// 高亮NOTAM
-function highlightNotam(index, color) {
-    removeHighlight();
+// ==========================================================================
+// Polygon Rendering, Structured HUD Popup & Bidirectional Hover Linkage
+// ==========================================================================
 
-    if (!dict || index >= dict.NUM) return;
-
-    try {
-        const coordinates = dict.COORDINATES[index];
-        const points = parseCoordinatesToPoints(coordinates);
-
-        if (points && points.length > 0) {
-            highlightPolygon = L.polygon(points, {
-                color: color,
-                weight: 3,
-                opacity: 1,
-                fillColor: color,
-                fillOpacity: 0.6
-            }).addTo(map);
-        }
-    } catch (e) {
-        console.error('高亮绘制失败', e);
-    }
-}
-
-// 移除高亮
-function removeHighlight() {
-    if (highlightPolygon) {
-        map.removeLayer(highlightPolygon);
-        highlightPolygon = null;
-    }
-}
-
-// 解析坐标为Leaflet点
 function parseCoordinatesToPoints(coordStr) {
-    const arr = coordStr.split('-');
-    const points = [];
-
-    for (let i = 0; i < arr.length; i++) {
-        const coord = pullOut(arr[i]);
-        if (coord) {
-            points.push([coord[1], coord[0]]); // Leaflet使用 [lat, lng]
-        }
-    }
-
-    return points;
+    if (!coordStr) return [];
+    const rawPts = String(coordStr)
+        .split('-')
+        .map(tok => AeroGeo.parseCoordToken(tok))
+        .filter(Boolean);
+    return AeroGeo.unwrapAndRepairLatLngs(rawPts);
 }
 
-function sortPolygonPoints(latlngs) {
-    if (latlngs.length < 3) return latlngs;
-    
-    let centerLat = 0, centerLng = 0;
-    for (let i = 0; i < latlngs.length; i++) {
-        centerLat += latlngs[i][0];
-        centerLng += latlngs[i][1];
+function getSourceMeta(source) {
+    const mapInfo = {
+        FNS_NOTAM: { label: 'FAA 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
+        DINS: { label: 'DINS 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
+        ICAO_NOTAM: { label: 'ICAO 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: '' },
+        MSA_NAV: { label: '海事局 MSA', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF' },
+        MSI_NAV: { label: 'NGA 海事', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://msi.nga.mil/' },
+        ARCHIVE: { label: '历史归档', pillClass: 'src-archive', kind: 'archive', dashArray: '6, 5', url: 'https://notams.aim.faa.gov/notamSearch/' },
+        MANUAL: { label: '手动绘区', pillClass: 'src-manual', kind: 'aero', dashArray: null, url: '' },
+    };
+    return mapInfo[source] || mapInfo.FNS_NOTAM;
+}
+
+function buildHudPopupHtml(meta, uid) {
+    const srcMeta = getSourceMeta(meta.isArchive ? 'ARCHIVE' : meta.source);
+    const windows = AeroGeo.parseUtcWindows(meta.time);
+    const winState = AeroGeo.evaluateWindowState(windows);
+
+    let timeBlockHtml = '<div class="hud-time-box">未标注标准生效窗口</div>';
+    if (windows.length > 0) {
+        const primary = winState.activeOrNextWin || windows[0];
+        let altHtml = '';
+        if (windows.length > 1) {
+            const altItems = windows
+                .slice(1)
+                .map((w, idx) => `<div class="alternate-time-item mono-num">#${idx + 2} ${w.bjtCompact} (${w.utcCompact})</div>`)
+                .join('');
+            altHtml = `
+                <button class="toggle-alternate-btn" type="button" data-alt-target="alt-${uid}">
+                    展开 ${windows.length - 1} 个备用窗口 ▾
+                </button>
+                <div class="alternate-times" id="alt-${uid}" style="display: none;">${altItems}</div>
+            `;
+        }
+        timeBlockHtml = `
+            <div class="hud-time-box">
+                <div class="mono-num">${primary.bjtCompact}</div>
+                <div class="hud-time-utc mono-num">UTC: ${primary.utcCompact}</div>
+                ${altHtml}
+            </div>
+        `;
+    } else if (meta.time && meta.time !== 'null') {
+        timeBlockHtml = `<div class="hud-time-box mono-num">${escapeHtmlSafe(meta.time)}</div>`;
     }
-    centerLat /= latlngs.length;
-    centerLng /= latlngs.length;
-    
-    //极角排序
-    const sortedPoints = latlngs.slice().sort((a, b) => {
-        const angleA = Math.atan2(a[0] - centerLat, a[1] - centerLng);
-        const angleB = Math.atan2(b[0] - centerLat, b[1] - centerLng);
-        return angleA - angleB;
+
+    const altDisplay = !meta.altitude || meta.altitude === '0'
+        ? (srcMeta.kind === 'marine' ? 'SFC 海面' : '0 ~ INF 米')
+        : meta.altitude.replace('米', 'm');
+
+    return `
+        <div class="hud-popup-card">
+            <div class="hud-popup-head">
+                <span class="hud-popup-code mono-num">
+                    <span class="hud-popup-swatch" style="background:${meta.color}; box-shadow:0 0 8px ${meta.color};"></span>
+                    ${escapeHtmlSafe(meta.code)}
+                </span>
+                <span class="src-pill ${srcMeta.pillClass}">${srcMeta.label}</span>
+            </div>
+
+            <div class="hud-popup-grid">
+                <div class="hud-stat-cell">
+                    <div class="hud-stat-label">垂直高度层</div>
+                    <div class="hud-stat-val mono-num">${escapeHtmlSafe(altDisplay)}</div>
+                </div>
+                <div class="hud-stat-cell">
+                    <div class="hud-stat-label">球面面积</div>
+                    <div class="hud-stat-val mono-num">${AeroGeo.formatArea(meta.areaKm2)}</div>
+                </div>
+                <div class="hud-stat-cell">
+                    <div class="hud-stat-label">包络尺度</div>
+                    <div class="hud-stat-val mono-num">${meta.lengthKm}×${meta.widthKm}km</div>
+                </div>
+            </div>
+
+            <div class="hud-popup-section">
+                <div class="hud-sec-label">
+                    <span>生效时间窗口 ${meta.fir ? `· FIR ${escapeHtmlSafe(meta.fir)}` : ''}</span>
+                    ${srcMeta.url ? `<a href="${srcMeta.url}" target="_blank" rel="noopener">数据源 ↗</a>` : `<span>${meta.vertexCount} 顶点</span>`}
+                </div>
+                ${timeBlockHtml}
+            </div>
+
+            <div class="hud-popup-actions">
+                <button type="button" class="hud-copy-btn" data-copy-kind="raw">原始报文</button>
+                <button type="button" class="hud-copy-btn" data-copy-kind="coords">标准坐标串</button>
+                <button type="button" class="hud-copy-btn" data-copy-kind="geojson">GeoJSON</button>
+            </div>
+        </div>
+    `;
+}
+
+function escapeHtmlSafe(str) {
+    const div = document.createElement('div');
+    div.textContent = String(str ?? '');
+    return div.innerHTML;
+}
+
+function bindHudPopupEvents(polygonLayer, meta, uid) {
+    polygonLayer.bindPopup(() => buildHudPopupHtml(meta, uid), Object.assign({
+        maxWidth: 340,
+        className: 'hud-map-popup',
+    }, getHudPopupAutoPanPadding()));
+
+    polygonLayer.on('popupopen', e => {
+        const el = e.popup.getElement();
+        if (!el) return;
+
+        el.querySelectorAll('.hud-copy-btn').forEach(btn => {
+            btn.onclick = ev => {
+                ev.stopPropagation();
+                const kind = btn.dataset.copyKind;
+                if (kind === 'raw') {
+                    handleCopy(meta.rawMessage || meta.coordinates, '原始报文');
+                } else if (kind === 'coords') {
+                    handleCopy(meta.coordinates, '标准坐标串');
+                } else if (kind === 'geojson') {
+                    handleCopy(AeroGeo.buildGeoJSON(meta), 'GeoJSON');
+                }
+            };
+        });
+
+        const altBtn = el.querySelector('.toggle-alternate-btn');
+        if (altBtn) {
+            altBtn.onclick = ev => {
+                ev.stopPropagation();
+                const box = el.querySelector(`#${altBtn.dataset.altTarget}`);
+                if (!box) return;
+                const hidden = box.style.display === 'none';
+                box.style.display = hidden ? 'flex' : 'none';
+                const cnt = box.querySelectorAll('.alternate-time-item').length;
+                altBtn.textContent = hidden ? '收起备用窗口 ▴' : `展开 ${cnt} 个备用窗口 ▾`;
+            };
+        }
     });
-    
-    return sortedPoints;
 }
 
-// 格式化弹窗中的多段时间显示（支持展开/收起）
-function formatPopupTimeDisplay(timee, numm) {
-    if (!timee || timee === 'null' || timee === 'undefined') {
-        return '时间未知';
-    }
-    
-    // 检查是否包含多段时间
-    const segments = timee.split(';');
-    
-    if (segments.length === 1) {
-        // 单段时间，直接转换显示
-        return convertTime(timee);
-    }
-    
-    // 多段时间：转换所有时间段
-    const convertedSegments = [];
-    for (const segment of segments) {
-        const trimmed = segment.trim();
-        if (trimmed) {
-            const converted = convertTime(trimmed);
-            if (converted && converted !== '时间未知') {
-                convertedSegments.push(converted);
-            }
-        }
-    }
-    
-    if (convertedSegments.length === 0) {
-        return '时间未知';
-    }
-    
-    // 主窗口（第一个）
-    const mainTime = convertedSegments[0];
-    
-    if (convertedSegments.length === 1) {
-        return mainTime;
-    }
-    
-    // 备用窗口（其余的）
-    const alternateCount = convertedSegments.length - 1;
-    const alternateHtml = convertedSegments.slice(1).map((t, i) => 
-        `<div class="alternate-time-item">备用${i + 1}: ${t}</div>`
-    ).join('');
-    
-    // 返回带展开/收起按钮的HTML
-    return `<div class="main-time">${mainTime}</div>` +
-           `<button class="toggle-alternate-btn" data-popup-index="${numm}" onclick="toggleAlternateTime(${numm}, event)">` +
-           `显示${alternateCount}个备用窗口</button>` +
-           `<div class="alternate-times" id="alternate-times-${numm}" style="display: none;">` +
-           alternateHtml +
-           `</div>`;
-}
+function createTacticalPolygon(latlngs, meta, uid) {
+    const srcMeta = getSourceMeta(meta.isArchive ? 'ARCHIVE' : meta.source);
+    const hexColor = normalizeHex6(meta.color);
+    const baseWeight = srcMeta.kind === 'marine' ? 2.2 : 2.0;
+    const baseFillOpacity = currentBasemapMode === 'light' ? 0.28 : 0.24;
 
-// 切换备用窗口显示
-function toggleAlternateTime(idx, event) {
-    event.stopPropagation();
-    const container = document.getElementById('alternate-times-' + idx);
-    const btn = event.target;
-    
-    if (!container) return;
-    
-    if (container.style.display === 'none') {
-        container.style.display = 'block';
-        // 更新按钮文字
-        const count = container.querySelectorAll('.alternate-time-item').length;
-        btn.textContent = '收起备用窗口';
-    } else {
-        container.style.display = 'none';
-        const count = container.querySelectorAll('.alternate-time-item').length;
-        btn.textContent = `显示${count}个备用窗口`;
-    }
-}
-
-// 绘制NOTAM多边形
-function drawNot(COORstrin, timee, codee, altitude, numm, col, is_self, rawmessage, source) {
-    var pos = COORstrin;
-    var timestr = is_self ? null : formatPopupTimeDisplay(timee, numm);
-    var stPos = 0;
-    var arr = [];
-    
-    // 判断是否为海警来源
-    var isMarineWarning = source && (source === 'MSA_NAV' || source === 'MSI_NAV');
-    
-    for (var i = 0; i < pos.length; i++) {
-        if (pos[i] == "-") {
-            var tmp = pos.substring(stPos, i);
-            arr.push(tmp);
-            stPos = i + 1;
-        }
-    }
-    arr.push(pos.substring(stPos, pos.length));
-    
-    var _TheArray = [];
-    for (var i = 0; i < arr.length; i++) {
-        _TheArray.push(pullOut(arr[i]));
-    }
-    
-    var latlngs = [];
-    for (var i = 0; i < _TheArray.length; i++) {
-        if (_TheArray[i]) {
-            latlngs.push([_TheArray[i][1], _TheArray[i][0]]); // [lat, lng]
-        }
-    }
-
-    if (latlngs.length < 3) return; // 至少需要3个点才能绘制多边形
-
-    // 对坐标点排序，确保多边形是凸的或至少是合理的形状
-    latlngs = sortPolygonPoints(latlngs);
-
-    // 创建多边形
-    var tmpPolygon = L.polygon(latlngs, {
-        color: col,
-        weight: 1,
-        opacity: 1,
-        fillColor: col,
-        fillOpacity: 0.5
+    const poly = L.polygon(latlngs, {
+        color: hexColor,
+        weight: baseWeight,
+        opacity: 0.94,
+        fillColor: hexColor,
+        fillOpacity: baseFillOpacity,
+        dashArray: srcMeta.dashArray,
     }).addTo(map);
 
-    // 创建弹出窗口内容
-    var popupContent;
+    poly._hudMeta = meta;
+    poly._baseStyle = {
+        color: hexColor,
+        weight: baseWeight,
+        opacity: 0.94,
+        fillColor: hexColor,
+        fillOpacity: baseFillOpacity,
+        dashArray: srcMeta.dashArray,
+        kind: srcMeta.kind,
+    };
+
+    poly.on('add', () => {
+        requestAnimationFrame(() => applyPolygonTacticalPattern(poly, hexColor, srcMeta.kind, false));
+    });
+    requestAnimationFrame(() => applyPolygonTacticalPattern(poly, hexColor, srcMeta.kind, false));
+
+    bindHudPopupEvents(poly, meta, uid);
+    return poly;
+}
+
+function drawNot(COORstrin, timee, codee, altitude, numm, col, is_self, rawmessage, source) {
+    const latlngs = parseCoordinatesToPoints(COORstrin);
+    if (!latlngs || latlngs.length < 3) return null;
+
+    const metrics = AeroGeo.computeMetrics(latlngs);
+    const hexColor = normalizeHex6(col);
+    const fir = AeroGeo.extractFir(rawmessage, codee);
+    const clusterId = findClusterKeyForCode(codee);
+
+    const meta = {
+        index: numm,
+        code: codee || `ZONE-${numm + 1}`,
+        coordinates: COORstrin || '',
+        time: timee || '',
+        altitude: altitude || '0',
+        rawMessage: rawmessage || '',
+        source: is_self ? 'MANUAL' : (source || 'FNS_NOTAM'),
+        isArchive: false,
+        fir,
+        clusterId,
+        color: hexColor,
+        latlngs,
+        areaKm2: metrics.areaKm2,
+        lengthKm: metrics.lengthKm,
+        widthKm: metrics.widthKm,
+        centroid: metrics.centroid,
+        vertexCount: metrics.vertexCount,
+    };
+
+    const poly = createTacticalPolygon(latlngs, meta, `live-${numm}`);
+
     if (!is_self) {
-        // 根据来源确定标题和标签
-        var title = isMarineWarning ? "海警信息" : "NOTAM信息";
-        var codeLabel = isMarineWarning ? "海警编号:" : "航警编号:";
-        var rawButtonText = isMarineWarning ? "复制原始海警" : "复制原始航警";
-        
-        popupContent = "<div class='notam-popup'>" +
-            "<div class='notam-popup-header'>" +
-            "<h4>" + title + "</h4>" +
-            "</div>" +
-            "<div class='notam-popup-body'>" +
-            "<div class='popup-info-row'>" +
-            "<span class='popup-label'>持续时间:</span>" +
-            "<span class='popup-value'>" + timestr + "</span>" +
-            "</div>";
-        
-        // 海警显示单列编号，航警显示编号和高度两列
-        if (isMarineWarning) {
-            popupContent += "<div class='popup-info-row'>" +
-                "<span class='popup-label'>" + codeLabel + "</span>" +
-                "<span class='popup-value'>" + codee + "</span>" +
-                "</div>";
+        poly.on('mouseover', () => {
+            hoverHighlightNotam(numm, true);
+        });
+        poly.on('mouseout', () => {
+            hoverUnhighlightNotam(numm, true);
+        });
+        polygonAuto[numm] = poly;
+    } else {
+        polygon[numm] = poly;
+    }
+    return poly;
+}
+
+function findClusterKeyForCode(code) {
+    if (!dict || !dict.CLASSIFY) return '';
+    for (const [k, codes] of Object.entries(dict.CLASSIFY)) {
+        if (codes.includes(code)) return k;
+    }
+    return '';
+}
+
+function assignGroupColors(classify, preserveCustom = false) {
+    const nextColors = {};
+    currentColor_idx = 0;
+    Object.keys(classify || {}).forEach(key => {
+        if (preserveCustom && customGroupColors[key]) {
+            nextColors[key] = customGroupColors[key];
         } else {
-            popupContent += "<div class='popup-info-row row-horizontal'>" +
-                "<div class='popup-col'>" +
-                "<span class='popup-label'>" + codeLabel + "</span>" +
-                "<span class='popup-value'>" + codee + "</span>" +
-                "</div>" +
-                "<div class='popup-col'>" +
-                "<span class='popup-label'>航警高度:</span>" +
-                "<span class='popup-value'>" + altitude + "</span>" +
-                "</div>" +
-                "</div>";
-        }
-        
-        popupContent += "<div class='notam-popup-buttons'>" +
-            "<button class='copy copy-coord' onclick=\"handleCopy('" + COORstrin + "')\">复制坐标</button>" +
-            "<button class='copy copy-raw' data-raw-index='" + numm + "'>" + rawButtonText + "</button>" +
-            "</div>" +
-            "</div>";
-    } else {
-        popupContent = "<div class='notam-popup'>" +
-            "<div class='notam-popup-header'>" +
-            "<h4>用户绘制落区</h4>" +
-            "</div>" +
-            "<div class='notam-popup-body'>" +
-            "<div class='popup-info-row'>" +
-            "<span class='popup-value'>航警" + numm + "</span>" +
-            "</div>" +
-            "</div>" +
-            "<div class='notam-popup-buttons'>" +
-            "<button class='copy' onclick=\"handleCopy('" + COORstrin + "')\">复制坐标</button>" +
-            "</div>" +
-            "</div>";
-    }
-
-    tmpPolygon.bindPopup(popupContent, {
-        maxWidth: 300,
-        className: 'notam-info-popup'
-    });
-    
-    // 为弹出窗口添加打开事件监听器，处理复制原始航警按钮
-    tmpPolygon.on('popupopen', function(e) {
-        const popup = e.popup;
-        const popupElement = popup.getElement();
-        if (popupElement) {
-            const rawBtn = popupElement.querySelector('.copy-raw[data-raw-index]');
-            if (rawBtn) {
-                const idx = parseInt(rawBtn.getAttribute('data-raw-index'));
-                rawBtn.onclick = function(event) {
-                    event.stopPropagation();
-                    const raw = dict?.RAWMESSAGE?.[idx] || '';
-                    handleCopy(raw);
-                };
-            }
+            nextColors[key] = randomColor();
         }
     });
-
-    // 存储多边形引用
-    if (is_self) {
-        polygon[numm] = tmpPolygon;
-    } else {
-        polygonAuto[numm] = tmpPolygon;
-    }
-}
-
-// 解析坐标字符串
-function pullOut(stri) {
-    var tmpp = [];
-    var stPos = 1;
-    var a, b;
-    var c, d;
-    
-    for (var i = 1; i < stri.length; i++) {
-        if (stri[i] == "E" || stri[i] == "W") {
-            stPos = i + 1;
-        }
-    }
-    
-    a = stri.substring(1, stPos - 1);
-    b = stri.substring(stPos, stri.length);
-    
-    if (a.length == 4) {
-        c = (a - (a % 100)) / 100 + (a % 100) / 60;
-        d = (b - (b % 100)) / 100 + (b % 100) / 60;
-    } else if (a.length == 6) {
-        c = (a - (a % 10000)) / 10000 + ((a % 10000) - (a % 100)) / 6000 + (a % 100) / 3600;
-        d = (b - (b % 10000)) / 10000 + ((b % 10000) - (b % 100)) / 6000 + (b % 100) / 3600;
-    }
-    
-    if (stri[stPos - 1] == "E") {
-        tmpp.push(d);
-    } else {
-        tmpp.push(0 - d);
-    }
-    
-    if (stri[0] == "N") {
-        tmpp.push(c);
-    } else {
-        tmpp.push(0 - c);
-    }
-
-    return tmpp;
-}
-var polygonAuto = [];           // 自动获取的多边形
-var groupColors = {};           // CLASSIFY → color
-var visibleState = {};          // index → true/false
-
-function assignGroupColors(classify) {
-    groupColors = {};
-    Object.keys(classify).forEach(key => {
-        groupColors[key] = randomColor();
-    });
+    groupColors = nextColors;
 }
 
 function getColorForCode(code) {
@@ -955,3 +1547,131 @@ function getColorForCode(code) {
     }
     return currentColorPool[0];
 }
+
+function redrawAllNotams() {
+    if (!dict || dict.NUM === 0) {
+        rebuildTrajectoryGuides();
+        return;
+    }
+    const savedVis = Object.assign({}, visibleState);
+    polygonAuto.forEach(p => p && map.hasLayer(p) && map.removeLayer(p));
+    polygonAuto = [];
+    originalPolygonStyles = {};
+
+    for (let i = 0; i < dict.NUM; i++) {
+        const col = getColorForCode(dict.CODE[i]);
+        drawNot(
+            dict.COORDINATES[i],
+            dict.TIME[i],
+            dict.CODE[i],
+            dict.ALTITUDE?.[i] || '0',
+            i,
+            col,
+            0,
+            dict.RAWMESSAGE?.[i] || '',
+            dict.SOURCE?.[i] || 'FNS_NOTAM'
+        );
+        if (savedVis[i] === false && polygonAuto[i]) {
+            map.removeLayer(polygonAuto[i]);
+        }
+    }
+    visibleState = savedVis;
+    rebuildTrajectoryGuides();
+}
+
+// Bidirectional Hover Linkage (Map <-> Inspector Drawer + Sibling Cluster Glow)
+function setSinglePolyHoverStyle(poly, mode) {
+    if (!poly || !poly._baseStyle || !map.hasLayer(poly)) return;
+    const base = poly._baseStyle;
+    if (mode === 'primary') {
+        poly.setStyle({
+            weight: 3.8,
+            opacity: 1,
+            fillOpacity: 0.45,
+        });
+        if (poly.bringToFront) poly.bringToFront();
+        applyPolygonTacticalPattern(poly, base.color, base.kind, true);
+    } else if (mode === 'sibling') {
+        poly.setStyle({
+            weight: 2.8,
+            opacity: 1,
+            fillOpacity: 0.34,
+        });
+        applyPolygonTacticalPattern(poly, base.color, base.kind, true);
+    } else {
+        poly.setStyle({
+            weight: base.weight,
+            opacity: base.opacity,
+            fillOpacity: base.fillOpacity,
+        });
+        applyPolygonTacticalPattern(poly, base.color, base.kind, false);
+    }
+}
+
+function hoverHighlightNotam(idx, fromMap = false) {
+    const poly = polygonAuto[idx];
+    if (!poly) return;
+    const clusterId = poly._hudMeta?.clusterId;
+
+    // Highlight sibling zones in same launch window cluster with soft glow
+    if (clusterId && dict && dict.CLASSIFY && dict.CLASSIFY[clusterId]) {
+        dict.CODE.forEach((c, i) => {
+            if (i !== idx && dict.CLASSIFY[clusterId].includes(c)) {
+                setSinglePolyHoverStyle(polygonAuto[i], 'sibling');
+            }
+        });
+    }
+    setSinglePolyHoverStyle(poly, 'primary');
+
+    const rowEl = document.querySelector(`.zone-row[data-live-idx="${idx}"]`);
+    if (rowEl) rowEl.classList.add('is-row-hovered');
+    if (clusterId) {
+        const cardEl = document.querySelector(`.cluster-card[data-cluster-id="${clusterId}"]`);
+        if (cardEl) cardEl.classList.add('is-linked-hover');
+        const tlSeg = document.querySelector(`.timeline-seg[data-cluster-id="${clusterId}"]`);
+        if (tlSeg) tlSeg.classList.add('is-hovered');
+    }
+    if (fromMap && rowEl) {
+        rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+}
+
+function hoverUnhighlightNotam(idx) {
+    const poly = polygonAuto[idx];
+    const clusterId = poly?._hudMeta?.clusterId;
+    if (clusterId && dict && dict.CLASSIFY && dict.CLASSIFY[clusterId]) {
+        dict.CODE.forEach((c, i) => {
+            if (dict.CLASSIFY[clusterId].includes(c)) {
+                setSinglePolyHoverStyle(polygonAuto[i], 'reset');
+            }
+        });
+    } else if (poly) {
+        setSinglePolyHoverStyle(poly, 'reset');
+    }
+
+    document.querySelectorAll('.zone-row.is-row-hovered').forEach(el => el.classList.remove('is-row-hovered'));
+    document.querySelectorAll('.cluster-card.is-linked-hover').forEach(el => el.classList.remove('is-linked-hover'));
+    document.querySelectorAll('.timeline-seg.is-hovered').forEach(el => el.classList.remove('is-hovered'));
+}
+
+function hoverHighlightCluster(clusterId) {
+    if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
+    const codes = dict.CLASSIFY[clusterId];
+    dict.CODE.forEach((c, i) => {
+        if (codes.includes(c)) setSinglePolyHoverStyle(polygonAuto[i], 'primary');
+    });
+    const tlSeg = document.querySelector(`.timeline-seg[data-cluster-id="${clusterId}"]`);
+    if (tlSeg) tlSeg.classList.add('is-hovered');
+}
+
+function hoverUnhighlightCluster(clusterId) {
+    if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
+    const codes = dict.CLASSIFY[clusterId];
+    dict.CODE.forEach((c, i) => {
+        if (codes.includes(c)) setSinglePolyHoverStyle(polygonAuto[i], 'reset');
+    });
+    document.querySelectorAll('.timeline-seg.is-hovered').forEach(el => el.classList.remove('is-hovered'));
+}
+
+// Initialize Leaflet map immediately on script load
+makeMap();

@@ -1,5 +1,8 @@
 import configparser
 import os
+import shutil
+
+from service.paths import get_bundle_dir, get_config_path
 
 # 是否使用 dins/fns/msa/msi 数据源
 FETCH_DINS = False
@@ -33,49 +36,70 @@ ICAO_CODES_DEFAULT = " ".join([
 ])
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.environ.get(name)
+    if val is None or not val.strip():
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
 def load_config():
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    config_file = os.path.join(current_dir, 'config.ini')
-    config = configparser.ConfigParser()
-    if not os.path.exists(config_file):
-        config['ICAO'] = {
+    config_file = get_config_path()
+    cfg = configparser.ConfigParser()
+    if not config_file.exists():
+        bundled_cfg = get_bundle_dir() / 'config.ini'
+        if bundled_cfg.exists() and bundled_cfg.resolve() != config_file.resolve():
+            try:
+                config_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(bundled_cfg, config_file)
+            except OSError:
+                pass
+
+    if not config_file.exists():
+        cfg['ICAO'] = {
             'codes': ICAO_CODES_DEFAULT
         }
-        config['SERVER'] = {
+        cfg['SERVER'] = {
             'host': '127.0.0.1',
             'port': '5000',
-            'browser_mode': 'false'
+            'browser_mode': 'true'
         }
-        config['WEBVIEW'] = {
+        cfg['WEBVIEW'] = {
             'host': '127.0.0.1',
             'port': '5000'
         }
-        with open(config_file, 'w', encoding='utf-8') as f:
-            f.write('# FIR/ICAO配置，填写你需要获取的航警所在的飞行情报区（FIR）代码或机场ICAO代码\n')
-            config.write(f)
-    config.read(config_file, encoding='utf-8')
-    return config
+        try:
+            config_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(config_file, 'w', encoding='utf-8') as f:
+                f.write('# FIR/ICAO配置，填写你需要获取的航警所在的飞行情报区（FIR）代码或机场ICAO代码\n')
+                cfg.write(f)
+        except OSError as exc:
+            print(f"[配置] 写入默认配置失败 ({config_file}): {exc}")
+
+    if config_file.exists():
+        cfg.read(config_file, encoding='utf-8')
+    return cfg
 
 
 config = load_config()
 ICAO_CODES = config.get('ICAO', 'codes', fallback=ICAO_CODES_DEFAULT)
 
-# Flask 服务器绑定配置
-HOST = config.get('SERVER', 'host', fallback='127.0.0.1')
-PORT = config.getint('SERVER', 'port', fallback=5000)
+# Flask 服务器绑定配置（支持环境变量覆盖，便于 Docker / 自动化部署）
+HOST = os.environ.get('NOTAMS_HOST') or config.get('SERVER', 'host', fallback='127.0.0.1')
+PORT = int(os.environ.get('NOTAMS_PORT') or config.getint('SERVER', 'port', fallback=5000))
 
-# 是否使用浏览器模式（默认webview模式）
-BROWSER_MODE = config.getboolean('SERVER', 'browser_mode', fallback=False)
+# 是否使用浏览器模式（默认webview模式，支持环境变量覆盖）
+BROWSER_MODE = _env_bool(
+    'NOTAMS_BROWSER_MODE',
+    config.getboolean('SERVER', 'browser_mode', fallback=False),
+)
 
 # pywebview 窗口连接配置（可以与服务器绑定地址不同）
-WEBVIEW_HOST = config.get('WEBVIEW', 'host', fallback=HOST)
-WEBVIEW_PORT = config.getint('WEBVIEW', 'port', fallback=PORT)
+_default_webview_host = '127.0.0.1' if HOST == '0.0.0.0' else HOST
+WEBVIEW_HOST = os.environ.get('NOTAMS_WEBVIEW_HOST') or config.get('WEBVIEW', 'host', fallback=_default_webview_host)
+WEBVIEW_PORT = int(os.environ.get('NOTAMS_PORT') or config.getint('WEBVIEW', 'port', fallback=PORT))
 
 # Camoufox 无头浏览器会话配置（用于加载 FAA 公开查询页与请求重试）
-# channel: 保留兼容字段（无头模式无需指定浏览器通道）
-# window_x/window_y: 保留兼容字段（无头模式无窗口）
-# page_wait_seconds: 打开页面后等待会话初始化与页面就绪的时间（秒）
-# max_retries: 请求失败后的重试次数
 PW_CHANNEL = config.get('PLAYWRIGHT', 'channel', fallback='auto')
 PW_WINDOW_X = config.getint('PLAYWRIGHT', 'window_x', fallback=-32000)
 PW_WINDOW_Y = config.getint('PLAYWRIGHT', 'window_y', fallback=-32000)

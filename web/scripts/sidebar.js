@@ -1,631 +1,629 @@
-function toggleSidebar() {
-    const sidebar = document.getElementById('notamSidebar');
-    const listPage = document.getElementById('notamListPage');
-    const manualPage = document.getElementById('manualDrawPage');
-    
-    if (window.innerWidth <= 768) {
-        if (!sidebar.classList.contains('open')) {
-            sidebar.style.height = '35vh';
-        }
-    } else {
-        sidebar.style.height = '';
+// ==========================================================================
+// NOTAMS · Unified Right Inspector Drawer, Mini Timeline & Window Clusters
+// ==========================================================================
+
+var activeInspectorTab = 'live';
+var liveFilterMode = 'all';
+var liveSearchQuery = '';
+var isInspectorOpen = true;
+
+function syncDrawerLayoutState() {
+    const drawer = document.getElementById('inspectorDrawer');
+    const expandBtn = document.getElementById('inspectorExpandBtn');
+    if (!drawer) return;
+
+    isInspectorOpen = drawer.classList.contains('open');
+    document.body.classList.toggle('drawer-open', isInspectorOpen);
+    if (expandBtn) {
+        expandBtn.style.display = isInspectorOpen ? 'none' : 'inline-flex';
     }
-    
-    // 打开时确保显示航警列表页
-    if (!sidebar.classList.contains('open')) {
-        listPage.style.display = 'block';
-        manualPage.style.display = 'none';
-    }
-    
-    sidebar.classList.toggle('open');
 }
 
-(function initDraggableSidebar() {
-    const sidebarHeader = document.getElementById('notamSidebarHeader');
-    const manualHeader = document.querySelector('#manualDrawPage .sidebar-header');
-    const sidebar = document.getElementById('notamSidebar');
-    
+function toggleInspectorDrawer(forceState) {
+    const drawer = document.getElementById('inspectorDrawer');
+    if (!drawer) return;
+
+    const nextOpen = typeof forceState === 'boolean' ? forceState : !drawer.classList.contains('open');
+    drawer.classList.toggle('open', nextOpen);
+    if (nextOpen && window.innerWidth <= 768) {
+        document.documentElement.style.setProperty('--mobile-sheet-height', '46vh');
+    }
+    syncDrawerLayoutState();
+}
+
+// Keep legacy alias for compatibility
+function toggleSidebar() {
+    toggleInspectorDrawer();
+}
+
+function switchInspectorTab(tabName) {
+    if (!['live', 'archive', 'manual'].includes(tabName)) return;
+    activeInspectorTab = tabName;
+
+    document.querySelectorAll('.seg-tab[data-tab]').forEach(btn => {
+        const active = btn.dataset.tab === tabName;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    const panels = {
+        live: document.getElementById('tabPanelLive'),
+        archive: document.getElementById('tabPanelArchive'),
+        manual: document.getElementById('tabPanelManual'),
+    };
+    Object.entries(panels).forEach(([k, el]) => {
+        if (!el) return;
+        el.style.display = k === tabName ? 'flex' : 'none';
+        el.classList.toggle('active', k === tabName);
+    });
+
+    const drawer = document.getElementById('inspectorDrawer');
+    if (drawer && !drawer.classList.contains('open')) {
+        toggleInspectorDrawer(true);
+    }
+}
+
+// Mobile Bottom-Sheet Touch & Pointer Drag Controller (<= 768px)
+(function initMobileBottomSheetDrag() {
+    const handle = document.getElementById('inspectorDragHandle');
+    const drawer = document.getElementById('inspectorDrawer');
+    if (!handle || !drawer) return;
+
+    let dragging = false;
     let startY = 0;
     let startHeight = 0;
-    let isDragging = false;
-    const MIN_HEIGHT = 60;  // 最小高度（只露出标题栏）
-    const CLOSE_THRESHOLD = 80; // 拖到这个高度以下自动收起
 
-    function isNarrowScreen() {
+    function isMobile() {
         return window.innerWidth <= 768;
     }
 
-    function getClientY(e) {
-        if (e.touches && e.touches.length > 0) {
-            return e.touches[0].clientY;
-        }
-        return e.clientY;
+    function clientY(e) {
+        return e.touches && e.touches.length ? e.touches[0].clientY : e.clientY;
     }
 
-    function onDragStart(e) {
-        if (!isNarrowScreen()) return;
-        
-        isDragging = true;
-        startY = getClientY(e);
-        startHeight = sidebar.offsetHeight;
-        
-        // 防止文本选择
+    function onStart(e) {
+        if (!isMobile()) return;
+        dragging = true;
+        startY = clientY(e);
+        startHeight = drawer.getBoundingClientRect().height;
+        drawer.style.transition = 'none';
         document.body.style.userSelect = 'none';
-        document.body.style.webkitUserSelect = 'none';
-        
-        // 添加拖拽中的样式
-        sidebarHeader.style.cursor = 'grabbing';
-        sidebar.style.transition = 'none'; // 拖拽时禁用过渡动画
     }
 
-    function onDragMove(e) {
-        if (!isDragging || !isNarrowScreen()) return;
-        
-        // 阻止默认行为，防止触发下拉刷新
-        e.preventDefault();
-        
-        const currentY = getClientY(e);
-        const deltaY = currentY - startY; // 正值 = 向下拖动
-        let newHeight = startHeight - deltaY;
-        
-        // 限制高度范围
-        const maxHeight = window.innerHeight * 0.9;
-        newHeight = Math.max(MIN_HEIGHT, Math.min(newHeight, maxHeight));
-        
-        sidebar.style.height = `${newHeight}px`;
+    function onMove(e) {
+        if (!dragging || !isMobile()) return;
+        if (e.cancelable) e.preventDefault();
+        const dy = clientY(e) - startY;
+        const rawH = startHeight - dy;
+        const maxH = Math.round(window.innerHeight * 0.86);
+        const clamped = Math.max(84, Math.min(maxH, rawH));
+        document.documentElement.style.setProperty('--mobile-sheet-height', `${clamped}px`);
     }
 
-    function onDragEnd(e) {
-        if (!isDragging) return;
-        
-        isDragging = false;
-        
-        // 恢复样式
+    function onEnd() {
+        if (!dragging) return;
+        dragging = false;
+        drawer.style.transition = '';
         document.body.style.userSelect = '';
-        document.body.style.webkitUserSelect = '';
-        sidebarHeader.style.cursor = '';
-        sidebar.style.transition = ''; // 恢复过渡动画
-        
-        // 检查是否需要自动收起
-        const currentHeight = sidebar.offsetHeight;
-        if (currentHeight <= CLOSE_THRESHOLD) {
-            // 先移除 open 类触发收起动画，保持当前高度不变
-            sidebar.classList.remove('open');
-            // 等收起动画完成后再重置高度
+
+        const finalH = drawer.getBoundingClientRect().height;
+        if (finalH <= 115) {
+            toggleInspectorDrawer(false);
             setTimeout(() => {
-                sidebar.style.height = '35vh';
-            }, 350); // 与 CSS transition 时间一致
+                document.documentElement.style.setProperty('--mobile-sheet-height', '46vh');
+            }, 280);
         }
     }
 
-    // 鼠标事件
-    if (sidebarHeader) {
-        sidebarHeader.addEventListener('mousedown', onDragStart);
-        sidebarHeader.addEventListener('touchstart', onDragStart, { passive: true });
-        sidebarHeader.addEventListener('touchmove', function(e) {
-            if (isDragging) {
-                e.preventDefault();
-            }
-        }, { passive: false });
-    }
-    
-    // 手动绘制页header也添加拖动支持
-    if (manualHeader) {
-        manualHeader.addEventListener('mousedown', onDragStart);
-        manualHeader.addEventListener('touchstart', onDragStart, { passive: true });
-        manualHeader.addEventListener('touchmove', function(e) {
-            if (isDragging) {
-                e.preventDefault();
-            }
-        }, { passive: false });
-    }
-    
-    document.addEventListener('mousemove', onDragMove);
-    document.addEventListener('mouseup', onDragEnd);
+    handle.addEventListener('mousedown', onStart);
+    handle.addEventListener('touchstart', onStart, { passive: true });
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('mouseup', onEnd);
+    document.addEventListener('touchend', onEnd);
 
-    // 触摸事件（移动端）
-    document.addEventListener('touchmove', onDragMove, { passive: false }); // passive: false 允许 preventDefault
-    document.addEventListener('touchend', onDragEnd);
-    document.addEventListener('touchcancel', onDragEnd);
-
-    window.addEventListener('resize', function() {
-        if (!isNarrowScreen()) {
-            sidebar.style.height = '';
-        } else if (sidebar.classList.contains('open')) {
-            if (!sidebar.style.height) {
-                sidebar.style.height = '35vh';
-            }
+    window.addEventListener('resize', () => {
+        if (!isMobile()) {
+            document.documentElement.style.removeProperty('--mobile-sheet-height');
         }
     });
 })();
 
+// ==========================================================================
+// Launch Window Cluster Builder & Mini Timeline Renderer
+// ==========================================================================
 
-// 获取SOURCE来源显示信息
-function getSourceDisplay(source) {
-    if (!source) return '';
-    
-    const sourceMap = {
-        'FNS_NOTAM': {
-            name: 'FAA NOTAM',
-            url: 'https://notams.aim.faa.gov/notamSearch/'
-        },
-        'MSA_NAV': {
-            name: '中国海事局',
-            url: 'https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF'
-        },
-        'MSI_NAV': {
-            name: 'NGA MSI',
-            url: 'https://msi.nga.mil/'
-        },
-        'DINS': {
-            name: 'DINS',
-            url: '#'
-        }
-    };
-    
-    const info = sourceMap[source];
-    if (info) {
-        return `来源: <a href="${info.url}" target="_blank" style="color: #3498db; text-decoration: none;" onclick="event.stopPropagation();">${info.name}</a>`;
-    }
-    return `来源: ${source}`;
-}
+function buildLiveClusters() {
+    if (!dict || !dict.NUM || dict.NUM === 0) return [];
 
-// 转换多段时间窗口（支持分号分隔的多段时间）
-function convertTimeMultiSegment(utcTimeStr) {
-    // 处理空值或无效值
-    if (!utcTimeStr || utcTimeStr === 'null' || utcTimeStr === 'undefined') {
-        return '时间未知';
+    const codeToIdx = {};
+    dict.CODE.forEach((c, idx) => {
+        codeToIdx[c] = idx;
+    });
+
+    let rawClassify = dict.CLASSIFY || {};
+    if (Object.keys(rawClassify).length === 0) {
+        rawClassify = {};
+        dict.CODE.forEach((c, idx) => {
+            rawClassify[`c${idx + 1}`] = [c];
+        });
     }
-    
-    // 检查是否包含多段时间（分号分隔）
-    const segments = utcTimeStr.split(';');
-    
-    if (segments.length === 1) {
-        // 单段时间，使用原有逻辑
-        return convertTime(utcTimeStr);
-    }
-    
-    // 多段时间
-    const convertedSegments = [];
-    for (const segment of segments) {
-        const trimmed = segment.trim();
-        if (trimmed) {
-            const converted = convertTime(trimmed);
-            if (converted && converted !== '时间未知') {
-                convertedSegments.push(converted);
+
+    const nowMs = Date.now();
+    const q = liveSearchQuery.trim().toLowerCase();
+    const clusters = [];
+
+    for (const [clusterId, codes] of Object.entries(rawClassify)) {
+        const zones = [];
+        for (const code of codes) {
+            const idx = codeToIdx[code];
+            if (idx === undefined) continue;
+
+            const rawMsg = dict.RAWMESSAGE?.[idx] || '';
+            const source = dict.SOURCE?.[idx] || 'FNS_NOTAM';
+            const timeStr = dict.TIME?.[idx] || '';
+            const altitude = dict.ALTITUDE?.[idx] || '0';
+            const poly = polygonAuto[idx];
+            const meta = poly?._hudMeta || null;
+            const fir = meta?.fir || AeroGeo.extractFir(rawMsg, code);
+            const windows = AeroGeo.parseUtcWindows(timeStr);
+            const winState = AeroGeo.evaluateWindowState(windows, nowMs);
+
+            // Filter by source / active status pill
+            if (liveFilterMode === 'active' && !['active', 'soon', 'upcoming'].includes(winState.state)) {
+                continue;
             }
+            if (liveFilterMode === 'faa' && !['FNS_NOTAM', 'DINS', 'ICAO_NOTAM'].includes(source)) {
+                continue;
+            }
+            if (liveFilterMode === 'msa' && !['MSA_NAV', 'MSI_NAV'].includes(source)) {
+                continue;
+            }
+
+            // Filter by search query (code, FIR, source, or raw message keywords)
+            if (q) {
+                const hay = `${code} ${fir} ${source} ${rawMsg}`.toLowerCase();
+                if (!hay.includes(q)) continue;
+            }
+
+            zones.push({
+                idx,
+                code,
+                source,
+                fir,
+                timeStr,
+                altitude,
+                rawMsg,
+                windows,
+                winState,
+                areaKm2: meta?.areaKm2 || 0,
+                lengthKm: meta?.lengthKm || 0,
+                widthKm: meta?.widthKm || 0,
+                centroid: meta?.centroid || null,
+                visible: visibleState[idx] !== false,
+            });
         }
+
+        if (zones.length === 0) continue;
+
+        // Aggregate cluster-level window & spatial headline
+        const allWindows = [];
+        const seenWinKey = new Set();
+        zones.forEach(z => {
+            z.windows.forEach(w => {
+                const wk = `${w.startMs}-${w.endMs}`;
+                if (!seenWinKey.has(wk)) {
+                    seenWinKey.add(wk);
+                    allWindows.push(w);
+                }
+            });
+        });
+
+        const clusterWinState = AeroGeo.evaluateWindowState(allWindows, nowMs);
+        clusterWinState.altCount = Math.max(0, ...zones.map(z => Math.max(0, z.windows.length - 1)));
+        const centroids = zones.map(z => z.centroid).filter(Boolean);
+        const sampleFir = zones.find(z => z.fir)?.fir || '';
+        const headline = AeroGeo.inferClusterHeadline(centroids, zones.length, sampleFir);
+        const color = normalizeHex6(groupColors[clusterId] || currentColorPool[0]);
+        const repRawTime = zones[0].timeStr || '';
+        const anyVisible = zones.some(z => z.visible);
+
+        clusters.push({
+            clusterId,
+            headline,
+            color,
+            zones,
+            allWindows,
+            winState: clusterWinState,
+            repRawTime,
+            anyVisible,
+        });
     }
-    
-    if (convertedSegments.length === 0) {
-        return '时间未知';
-    }
-    
-    // 显示摘要：仅显示时间段数量和第一个及最后一个
-    if (convertedSegments.length > 3) {
-        return `共${convertedSegments.length}个时间窗口<br/>` +
-               `首: ${convertedSegments[0]}<br/>` +
-               `末: ${convertedSegments[convertedSegments.length - 1]}`;
-    }
-    
-    return convertedSegments.join('<br/>');
+
+    clusters.sort((a, b) => {
+        if (a.winState.sortRank !== b.winState.sortRank) {
+            return a.winState.sortRank - b.winState.sortRank;
+        }
+        return a.winState.sortTimeMs - b.winState.sortTimeMs;
+    });
+
+    return clusters;
 }
 
+function renderMiniTimeline(clusters) {
+    const wrap = document.getElementById('miniTimelineWrap');
+    const track = document.getElementById('miniTimelineTrack');
+    const rangeLabel = document.getElementById('miniTimelineRangeLabel');
+    if (!wrap || !track) return;
 
-// 北京时间转换（放在这里或 scripts.js 均可）
-function convertTime(utcTimeStr) {
-    // 处理空值或无效值
-    if (!utcTimeStr || utcTimeStr === 'null' || utcTimeStr === 'undefined') {
-        return '时间未知';
-    }
-    
-    const regex = /(\d{2}) (\w{3}) (\d{2}:\d{2}) (\d{4}) UNTIL (\d{2}) (\w{3}) (\d{2}:\d{2}) (\d{4})/;
-    const match = utcTimeStr.match(regex);
-    if (!match) {
-        console.warn('时间格式不匹配:', utcTimeStr);
-        return utcTimeStr; // 返回原始字符串
-    }
-
-    const [, startDay, startMonth, startTime, startYear, endDay, endMonth, endTime, endYear] = match;
-    
-    // 月份映射表（支持大小写）
-    const monthMap = {
-        'JAN': '01', 'FEB': '02', 'MAR': '03', 'APR': '04', 
-        'MAY': '05', 'JUN': '06', 'JUL': '07', 'AUG': '08',
-        'SEP': '09', 'OCT': '10', 'NOV': '11', 'DEC': '12',
-        'Jan': '01', 'Feb': '02', 'Mar': '03', 'Apr': '04',
-        'May': '05', 'Jun': '06', 'Jul': '07', 'Aug': '08',
-        'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12'
-    };
-
-    function toLocal(day, month, time, year) {
-        // 确保月份转为大写后再查找
-        const monthUpper = month.toUpperCase();
-        const monthNum = monthMap[monthUpper] || monthMap[month];
-        
-        // 调试信息
-        // console.log('toLocal调用:', { day, month, monthUpper, time, year, monthNum });
-        
-        if (!monthNum) {
-            console.error('无法识别的月份:', month);
-            return { y: 0, m: 0, d: 0, h: '00', i: '00' };
+    const bars = [];
+    clusters.forEach(cl => {
+        const w = cl.winState.activeOrNextWin || cl.allWindows[0];
+        if (w && w.startMs > 0 && w.endMs >= w.startMs) {
+            bars.push({
+                clusterId: cl.clusterId,
+                headline: cl.headline,
+                color: cl.color,
+                startMs: w.startMs,
+                endMs: Math.max(w.endMs, w.startMs + 30 * 60 * 1000),
+                bjtCompact: w.bjtCompact,
+            });
         }
-        
-        // 确保日期和月份是两位数
-        const dayPadded = String(day).padStart(2, '0');
-        const dateString = `${year}-${monthNum}-${dayPadded}T${time}:00Z`;
-        // console.log('构造的日期字符串:', dateString);
-        
-        const utc = new Date(dateString);
-        // console.log('UTC时间:', utc, 'isValid:', !isNaN(utc.getTime()));
-        
-        if (isNaN(utc.getTime())) {
-            console.error('无效的日期:', dateString);
-            return { y: 0, m: 0, d: 0, h: '00', i: '00' };
-        }
-        
-        const btc = new Date(utc.getTime() + 8 * 60 * 60 * 1000);
-        return {
-            y: btc.getUTCFullYear(),
-            m: btc.getUTCMonth() + 1,
-            d: btc.getUTCDate(),
-            h: String(btc.getUTCHours()).padStart(2, "0"),
-            i: String(btc.getUTCMinutes()).padStart(2, "0")
-        };
+    });
+
+    if (bars.length === 0) {
+        wrap.style.display = 'none';
+        return;
     }
 
-    const s = toLocal(startDay, startMonth, startTime, startYear);
-    const e = toLocal(endDay, endMonth, endTime, endYear);
-    
-    // console.log('转换结果:', { start: s, end: e });
-    
-    return `${s.y}年${s.m}月${s.d}日 ${s.h}:${s.i} ~ ${e.y}年${e.m}月${e.d}日 ${e.h}:${e.i} 北京时间 (UTC+8)`;
+    wrap.style.display = 'block';
+    const nowMs = Date.now();
+    let minMs = Math.min(...bars.map(b => b.startMs));
+    let maxMs = Math.max(...bars.map(b => b.endMs));
+
+    // Include NOW in timeline viewport if reasonably close (within 5 days)
+    if (Math.abs(nowMs - minMs) <= 5 * 86400 * 1000 || Math.abs(nowMs - maxMs) <= 5 * 86400 * 1000) {
+        minMs = Math.min(minMs, nowMs - 2 * 3600 * 1000);
+        maxMs = Math.max(maxMs, nowMs + 2 * 3600 * 1000);
+    }
+
+    const pad = Math.max(3600 * 1000, (maxMs - minMs) * 0.06);
+    const spanStart = minMs - pad;
+    const spanEnd = maxMs + pad;
+    const totalSpan = Math.max(1, spanEnd - spanStart);
+
+    function fmtAxis(ms) {
+        const d = new Date(ms + 8 * 3600 * 1000);
+        return `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:00`;
+    }
+
+    if (rangeLabel) {
+        rangeLabel.textContent = `${fmtAxis(spanStart)} ~ ${fmtAxis(spanEnd)} BJT`;
+    }
+
+    let html = '';
+    bars.forEach(b => {
+        const leftPct = Math.max(0, Math.min(98, ((b.startMs - spanStart) / totalSpan) * 100));
+        const widthPct = Math.max(2.2, Math.min(100 - leftPct, ((b.endMs - b.startMs) / totalSpan) * 100));
+        html += `<div class="timeline-seg" data-cluster-id="${b.clusterId}"
+            style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%; background:${b.color};"
+            title="${escapeHtmlSafe(b.headline)} · ${escapeHtmlSafe(b.bjtCompact)}"></div>`;
+    });
+
+    if (nowMs >= spanStart && nowMs <= spanEnd) {
+        const nowPct = ((nowMs - spanStart) / totalSpan) * 100;
+        html += `<div class="timeline-now-line" style="left:${nowPct.toFixed(2)}%;"></div>`;
+    }
+
+    track.innerHTML = html;
+
+    track.querySelectorAll('.timeline-seg').forEach(seg => {
+        const cid = seg.dataset.clusterId;
+        seg.addEventListener('mouseenter', () => hoverHighlightCluster(cid));
+        seg.addEventListener('mouseleave', () => hoverUnhighlightCluster(cid));
+        seg.addEventListener('click', () => {
+            flyToCluster(cid);
+            const card = document.querySelector(`.cluster-card[data-cluster-id="${cid}"]`);
+            if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        });
+    });
+}
+
+function renderZoneActionSvg(kind, active = true) {
+    if (kind === 'copy') {
+        return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    }
+    if (kind === 'locate') {
+        return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>`;
+    }
+    if (kind === 'eye') {
+        return active
+            ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`
+            : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+    }
+    if (kind === 'trash') {
+        return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
+    }
+    return '';
 }
 
 function updateSidebar() {
     const container = document.getElementById('notamList');
-    const countEl = document.getElementById('notamCount');
+    const liveBadge = document.getElementById('badgeLiveCount');
+    const totalLive = dict ? dict.NUM || 0 : 0;
 
-    // 计算总数（自动航警 + 历史航警）
-    const autoCount = dict ? dict.NUM : 0;
-    const archiveCount = archiveDict ? archiveDict.NUM : 0;
-    const totalCount = autoCount + archiveCount;
+    if (liveBadge) liveBadge.textContent = String(totalLive);
+    if (typeof updateStatSummary === 'function') updateStatSummary();
+    if (!container) return;
 
-    countEl.textContent = totalCount;
+    if (!dict || totalLive === 0) {
+        renderMiniTimeline([]);
+        const kernelHint = runtimeState && runtimeState.kernelMissing
+            ? `<div style="margin-top:10px; display:flex; gap:6px; justify-content:center;">
+                   <button type="button" class="hud-btn hud-btn-secondary hud-btn-xs" onclick="triggerKernelSetup()">一键下载浏览器内核</button>
+                   <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">去手动绘区 →</button>
+               </div>`
+            : `<div style="margin-top:10px;">
+                   <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">体验手动绘区智能解析 →</button>
+               </div>`;
 
-    // 添加页面切换按钮
-    let html = `
-        <div class="page-switch-card">
-            <button class="page-switch-btn" onclick="toggleArchiveSidebar()">
-                历史航警检索
-            </button>
-            <button class="page-switch-btn" onclick="switchToManualPage()">
-                手动绘制航警
-            </button>
-        </div>
-    `;
-
-    if (totalCount === 0) {
-        html += '<div style="text-align:center;color:#999;padding:30px;">暂无航警</div>';
-        container.innerHTML = html;
+        container.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state-title">${isSyncingLive ? '正在同步实时航警态势...' : '当前暂无活跃航警落区'}</div>
+                <div class="empty-state-sub">${runtimeState && runtimeState.kernelMissing ? '尚未安装 Camoufox 内核，离线手动绘区仍可直接使用' : '可点击左上角刷新按钮同步，或切换至「历史归档 / 手动绘区」'}</div>
+                ${kernelHint}
+            </div>
+        `;
         return;
     }
-    
-    // 显示自动获取的航警
-    if (dict && dict.NUM > 0) {
-        html += '<div style="font-weight: bold; padding: 10px; background: #ecf0f1; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">' +
-            '<span>自动获取航警 (' + dict.NUM + ')</span>' +
-            '<div style="display: flex; gap: 5px;">' +
-            '<button onclick="event.stopPropagation(); showAllAutoNotams()" title="全部显示" style="padding: 3px 8px; font-size: 12px; background: #3498db; color: white; border: none; border-radius: 3px; cursor: pointer;">全部显示</button>' +
-            '<button onclick="event.stopPropagation(); hideAllAutoNotams()" title="全部隐藏" style="padding: 3px 8px; font-size: 12px; background: #3498db; color: white; border: none; border-radius: 3px; cursor: pointer;">全部隐藏</button>' +
-            '</div>' +
-            '</div>';
-        
-        for (let i = 0; i < dict.NUM; i++) {
-            const code = dict.CODE[i];
-            const rawTime = dict.TIME[i] || '';
-            const prettyTime = convertTimeMultiSegment(rawTime);
-            const rawMessage = dict.RAWMESSAGE?.[i] || '';
-            const source = dict.SOURCE?.[i] || '';
-            const sourceDisplay = getSourceDisplay(source);
-            const col = getColorForCode(code);
-            const visible = visibleState[i] !== false;
-            html += `
-            <div class="notam-item" style="--group-color:${col}; cursor:pointer;"
-                onmouseenter="this.style.background='rgba(0,0,0,0.06)'; hoverHighlightNotam(${i});"
-                onmouseleave="this.style.background=''; hoverUnhighlightNotam(${i});"
-                ontouchstart="this.style.background='rgba(0,0,0,0.06)'; hoverHighlightNotam(${i});"
-                ontouchend="this.style.background=''; hoverUnhighlightNotam(${i});"
-                onclick="locateToNotam(${i})">
-                <div class="notam-content">
-                    <div class="notam-header">
-                        <div style="display:flex; align-items:center; gap:10px;">
-                            <div class="color-picker-wrapper" onclick="event.stopPropagation();">
-                                <div class="color-preview" style="background:${col}">
-                                <input type="color" class="color-picker" value="${col.substring(0, 7)}"
-                                    onchange="event.stopPropagation(); changeGroupColor('${code}', this.value, ${i})">
-                                </div>
-                                
-                            </div>
 
-                            <span class="notam-code">${code}</span>
-                        </div>
+    const clusters = buildLiveClusters();
+    renderMiniTimeline(clusters);
 
-                        
-                    </div>
-                    <div class="notam-time">
-                        ${prettyTime}
-                    </div>
-                    ${sourceDisplay ? `<div class="notam-source" style="font-size: 11px; color: #666; margin-top: 4px;">${sourceDisplay}</div>` : ''}
-                </div>
-                <div class="notam-actions">
-                        <button class="icon-btn"
-                            onclick="event.stopPropagation(); copyRaw(${i})"
-                            title="复制原始航警">
-                            <!-- Copy Icon -->
-                            <svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13 12.4316V7.8125C13 6.2592 14.2592 5 15.8125 5H40.1875C41.7408 5 43 6.2592 43 7.8125V32.1875C43 33.7408 41.7408 35 40.1875 35H35.5163" stroke="#333" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32.1875 13H7.8125C6.2592 13 5 14.2592 5 15.8125V40.1875C5 41.7408 6.2592 43 7.8125 43H32.1875C33.7408 43 35 41.7408 35 40.1875V15.8125C35 14.2592 33.7408 13 32.1875 13Z" fill="none" stroke="#333" stroke-width="4" stroke-linejoin="round"/></svg>
-                        </button>
-
-                        <button class="icon-btn"
-                            onclick="event.stopPropagation(); toggleVisibility(${i})"
-                            title="${visible ? '隐藏' : '显示'}">
-                            <!-- Dynamic visibility icon -->
-                            ${visible
-                    ? `<svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.85786 18C6.23858 21 4 24 4 24C4 24 12.9543 36 24 36C25.3699 36 26.7076 35.8154 28 35.4921M20.0318 12.5C21.3144 12.1816 22.6414 12 24 12C35.0457 12 44 24 44 24C44 24 41.7614 27 38.1421 30" stroke="#333" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.3142 20.6211C19.4981 21.5109 19 22.6972 19 23.9998C19 26.7612 21.2386 28.9998 24 28.9998C25.3627 28.9998 26.5981 28.4546 27.5 27.5705" stroke="#333" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M42 42L6 6" stroke="#333" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
-                    : `<svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M24 36C35.0457 36 44 24 44 24C44 24 35.0457 12 24 12C12.9543 12 4 24 4 24C4 24 12.9543 36 24 36Z" fill="none" stroke="#333" stroke-width="4" stroke-linejoin="round"/><path d="M24 29C26.7614 29 29 26.7614 29 24C29 21.2386 26.7614 19 24 19C21.2386 19 19 21.2386 19 24C19 26.7614 21.2386 29 24 29Z" fill="none" stroke="#333" stroke-width="4" stroke-linejoin="round"/></svg>`
-
-                            }
-                        </button>
-                    </div>
-                
-            </div>`;
-        }
+    if (clusters.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state-title">无匹配的筛选结果</div>
+                <div class="empty-state-sub">请尝试清除搜索词或切换上方来源胶囊</div>
+            </div>
+        `;
+        return;
     }
 
-    // 显示历史航警
-    if (archiveDict && archiveDict.NUM > 0) {
-        html += '<div style="font-weight: bold; padding: 10px 15px; background: #fff3cd; margin: 10px 0; border-top: 2px solid #ffc107; display: flex; justify-content: space-between; align-items: center;">' +
-            '<span>历史航警 (' + archiveDict.NUM + ')</span>' +
-            '<div style="display: flex; gap: 5px;">' +
-            '<button class="batch-btn" onclick="event.stopPropagation(); showAllArchiveNotams()" title="全部显示" style="padding: 3px 8px; font-size: 12px; background: #f39c12; color: white; border: none; border-radius: 3px; cursor: pointer; transition: all 0.2s;" onmouseenter="this.style.background=\'#e67e22\'; this.style.transform=\'translateY(-1px)\'; this.style.boxShadow=\'0 2px 5px rgba(0,0,0,0.2)\'" onmouseleave="this.style.background=\'#f39c12\'; this.style.transform=\'translateY(0)\'; this.style.boxShadow=\'none\'" onmousedown="this.style.transform=\'translateY(0)\'; this.style.boxShadow=\'0 1px 2px rgba(0,0,0,0.2)\'" onmouseup="this.style.transform=\'translateY(-1px)\'; this.style.boxShadow=\'0 2px 5px rgba(0,0,0,0.2)\'">全部显示</button>' +
-            '<button class="batch-btn" onclick="event.stopPropagation(); hideAllArchiveNotams()" title="全部隐藏" style="padding: 3px 8px; font-size: 12px; background: #f39c12; color: white; border: none; border-radius: 3px; cursor: pointer; transition: all 0.2s;" onmouseenter="this.style.background=\'#e67e22\'; this.style.transform=\'translateY(-1px)\'; this.style.boxShadow=\'0 2px 5px rgba(0,0,0,0.2)\'" onmouseleave="this.style.background=\'#f39c12\'; this.style.transform=\'translateY(0)\'; this.style.boxShadow=\'none\'" onmousedown="this.style.transform=\'translateY(0)\'; this.style.boxShadow=\'0 1px 2px rgba(0,0,0,0.2)\'" onmouseup="this.style.transform=\'translateY(-1px)\'; this.style.boxShadow=\'0 2px 5px rgba(0,0,0,0.2)\'">全部隐藏</button>' +
-            '</div>' +
-            '</div>';
-        
-        for (let i = 0; i < archiveDict.NUM; i++) {
-            const code = archiveDict.CODE[i];
-            const rawTime = archiveDict.TIME[i] || '';
-            const prettyTime = convertTime(rawTime);
-            const rawMessage = archiveDict.RAWMESSAGE?.[i] || '';
-            const col = getColorForArchiveCode(code);
-            const visible = archiveVisibleState[i] !== false;
-            
-            html += `
-            <div class="notam-item" style="--group-color:${col}; cursor:pointer; background: #fffbf0;"
-                onmouseenter="this.style.background='rgba(255,193,7,0.15)'; hoverHighlightArchiveNotam(${i});"
-                onmouseleave="this.style.background='#fffbf0'; hoverUnhighlightArchiveNotam(${i});"
-                ontouchstart="this.style.background='rgba(255,193,7,0.15)'; hoverHighlightArchiveNotam(${i});"
-                ontouchend="this.style.background='#fffbf0'; hoverUnhighlightArchiveNotam(${i});"
-                onclick="locateToArchiveNotam(${i})">
-                <div class="notam-content">
-                    <div class="notam-header">
-                        <div style="display:flex; align-items:center; gap:10px;">
-                            <div class="color-picker-wrapper" onclick="event.stopPropagation();">
-                                <div class="color-preview" style="background:${col}">
-                                <input type="color" class="color-picker" value="${col}"
-                                    onchange="event.stopPropagation(); changeArchiveGroupColor('${code}', this.value, ${i})">
-                                </div>
-                            </div>
-                            <span class="notam-code" style="color: #856404;">${code}</span>
+    let html = '';
+    clusters.forEach(cl => {
+        const primaryWin = cl.winState.activeOrNextWin || cl.allWindows[0];
+        const winSummary = primaryWin ? `${primaryWin.bjtCompact} (${primaryWin.utcCompact})` : '时间待确认';
+        const altTag = cl.winState.altCount > 0 ? `<span class="alt-win-tag mono-num">+${cl.winState.altCount} 备用</span>` : '';
+
+        let rowsHtml = '';
+        cl.zones.forEach(z => {
+            const srcMeta = getSourceMeta(z.source);
+            const altShort = !z.altitude || z.altitude === '0'
+                ? (srcMeta.kind === 'marine' ? 'SFC 海面' : '0 ~ INF m')
+                : z.altitude.replace('米', 'm');
+
+            rowsHtml += `
+                <div class="zone-row ${z.visible ? '' : 'is-hidden'}" data-live-idx="${z.idx}"
+                    onmouseenter="hoverHighlightNotam(${z.idx}, false)"
+                    onmouseleave="hoverUnhighlightNotam(${z.idx})"
+                    onclick="locateToNotam(${z.idx}, true)">
+                    <div class="zone-main">
+                        <div class="zone-top-line">
+                            <span class="zone-code mono-num">${escapeHtmlSafe(z.code)}</span>
+                            <span class="src-pill ${srcMeta.pillClass}">${srcMeta.label}</span>
+                            ${z.fir ? `<span class="fir-tag mono-num">${escapeHtmlSafe(z.fir)}</span>` : ''}
+                        </div>
+                        <div class="zone-metrics-line mono-num">
+                            <span class="metric-chip">${escapeHtmlSafe(altShort)}</span>
+                            <span class="metric-sep">·</span>
+                            <span class="metric-chip">${AeroGeo.formatArea(z.areaKm2)}</span>
+                            <span class="metric-sep">·</span>
+                            <span class="metric-chip">${z.lengthKm}×${z.widthKm}km</span>
                         </div>
                     </div>
-                    <div class="notam-time" style="color: #856404;">
-                        ${prettyTime}
+                    <div class="zone-actions">
+                        <button type="button" class="row-icon-btn" title="复制原始报文" onclick="event.stopPropagation(); copyRaw(${z.idx})">
+                            ${renderZoneActionSvg('copy')}
+                        </button>
+                        <button type="button" class="row-icon-btn" title="飞跃定位并查看详情" onclick="event.stopPropagation(); locateToNotam(${z.idx}, true)">
+                            ${renderZoneActionSvg('locate')}
+                        </button>
+                        <button type="button" class="row-icon-btn" title="${z.visible ? '隐藏该落区' : '显示该落区'}" onclick="event.stopPropagation(); toggleVisibility(${z.idx})">
+                            ${renderZoneActionSvg('eye', z.visible)}
+                        </button>
                     </div>
                 </div>
-                <div class="notam-actions">
-                    <button class="icon-btn"
-                        onclick="event.stopPropagation(); copyArchiveRaw(${i})"
-                        title="复制原始航警">
-                        <svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13 12.4316V7.8125C13 6.2592 14.2592 5 15.8125 5H40.1875C41.7408 5 43 6.2592 43 7.8125V32.1875C43 33.7408 41.7408 35 40.1875 35H35.5163" stroke="#856404" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32.1875 13H7.8125C6.2592 13 5 14.2592 5 15.8125V40.1875C5 41.7408 6.2592 43 7.8125 43H32.1875C33.7408 43 35 41.7408 35 40.1875V15.8125C35 14.2592 33.7408 13 32.1875 13Z" fill="none" stroke="#856404" stroke-width="4" stroke-linejoin="round"/></svg>
-                    </button>
-                    <button class="icon-btn"
-                        onclick="event.stopPropagation(); toggleArchiveVisibility(${i})"
-                        title="${visible ? '隐藏' : '显示'}">
-                        ${visible
-                ? `<svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.85786 18C6.23858 21 4 24 4 24C4 24 12.9543 36 24 36C25.3699 36 26.7076 35.8154 28 35.4921M20.0318 12.5C21.3144 12.1816 22.6414 12 24 12C35.0457 12 44 24 44 24C44 24 41.7614 27 38.1421 30" stroke="#856404" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.3142 20.6211C19.4981 21.5109 19 22.6972 19 23.9998C19 26.7612 21.2386 28.9998 24 28.9998C25.3627 28.9998 26.5981 28.4546 27.5 27.5705" stroke="#856404" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M42 42L6 6" stroke="#856404" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
-                : `<svg width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M24 36C35.0457 36 44 24 44 24C44 24 35.0457 12 24 12C12.9543 12 4 24 4 24C4 24 12.9543 36 24 36Z" fill="none" stroke="#856404" stroke-width="4" stroke-linejoin="round"/><path d="M24 29C26.7614 29 29 26.7614 29 24C29 21.2386 26.7614 19 24 19C21.2386 19 19 21.2386 19 24C19 26.7614 21.2386 29 24 29Z" fill="none" stroke="#856404" stroke-width="4" stroke-linejoin="round"/></svg>`
-            }
-                    </button>
+            `;
+        });
+
+        html += `
+            <article class="cluster-card" data-cluster-id="${cl.clusterId}" style="--cluster-color:${cl.color};"
+                onmouseenter="hoverHighlightCluster('${cl.clusterId}')"
+                onmouseleave="hoverUnhighlightCluster('${cl.clusterId}')">
+                <div class="cluster-header" onclick="flyToCluster('${cl.clusterId}')">
+                    <div class="cluster-title-wrap">
+                        <label class="color-dot-picker" title="调整该发射窗口组颜色" onclick="event.stopPropagation();">
+                            <input type="color" value="${cl.color}"
+                                onchange="event.stopPropagation(); changeClusterColor('${cl.clusterId}', this.value)" />
+                        </label>
+                        <span class="cluster-title">${escapeHtmlSafe(cl.headline)}</span>
+                    </div>
+                    <div class="cluster-head-right">
+                        <span class="win-badge mono-num js-live-countdown ${cl.winState.badgeClass}" data-raw-time="${escapeHtmlSafe(cl.repRawTime)}">
+                            ${escapeHtmlSafe(cl.winState.badgeText)}
+                        </span>
+                        <button type="button" class="row-icon-btn" title="整组飞跃定位" onclick="event.stopPropagation(); flyToCluster('${cl.clusterId}')">
+                            ${renderZoneActionSvg('locate')}
+                        </button>
+                        <button type="button" class="row-icon-btn" title="${cl.anyVisible ? '整组隐藏' : '整组显示'}" onclick="event.stopPropagation(); toggleClusterVisibility('${cl.clusterId}')">
+                            ${renderZoneActionSvg('eye', cl.anyVisible)}
+                        </button>
+                    </div>
                 </div>
-            </div>`;
-        }
-    }
+                <div class="cluster-window-bar">
+                    <span class="cluster-time-text mono-num">${escapeHtmlSafe(winSummary)}</span>
+                    ${altTag}
+                </div>
+                <div class="zone-matrix">${rowsHtml}</div>
+            </article>
+        `;
+    });
 
     container.innerHTML = html;
 }
 
-/* 复制历史航警原始信息 */
-function copyArchiveRaw(idx) {
-    const raw = archiveDict.RAWMESSAGE?.[idx] || '';
-    if (typeof handleCopy === 'function') {
-        handleCopy(raw);
-    } else {
-        fallbackCopyText(raw);
-    }
-}
+// ==========================================================================
+// Cluster & Single-Zone Interactive Actions
+// ==========================================================================
 
-/* 切换历史航警显示/隐藏 */
-function toggleArchiveVisibility(idx) {
-    archiveVisibleState[idx] = !archiveVisibleState[idx];
-    const poly = polygonArchive[idx];
-    if (poly) {
-        if (archiveVisibleState[idx]) poly.addTo(map);
-        else map.removeLayer(poly);
-    }
-    updateSidebar();
-}
-
-/* 鼠标悬停高亮历史航警 */
-function hoverHighlightArchiveNotam(idx) {
-    const poly = polygonArchive[idx];
-    if (poly && archiveVisibleState[idx] !== false) {
-        poly.setStyle({
-            weight: 3,
-            opacity: 1,
-            fillOpacity: 0.6
-        });
-        poly.bringToFront();
-    }
-}
-
-/* 鼠标离开取消历史航警高亮 */
-function hoverUnhighlightArchiveNotam(idx) {
-    const poly = polygonArchive[idx];
-    if (poly && archiveVisibleState[idx] !== false) {
-        poly.setStyle({
-            weight: 2,
-            opacity: 0.8,
-            fillOpacity: 0.4
-        });
-    }
-}
-
-/* 修改历史航警分组颜色 */
-function changeArchiveGroupColor(code, newColor, idx) {
-    // 找到该CODE所属的分组
-    if (!archiveDict || !archiveDict.CLASSIFY) return;
-    
-    for (const [group, codes] of Object.entries(archiveDict.CLASSIFY)) {
-        if (codes.includes(code)) {
-            archiveGroupColors[group] = newColor;
-            break;
+function flyToCluster(clusterId) {
+    if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
+    const codes = dict.CLASSIFY[clusterId];
+    const polys = [];
+    dict.CODE.forEach((c, idx) => {
+        if (codes.includes(c) && polygonAuto[idx]) {
+            if (visibleState[idx] === false) {
+                visibleState[idx] = true;
+                polygonAuto[idx].addTo(map);
+            }
+            polys.push(polygonAuto[idx]);
         }
+    });
+    if (polys.length > 0) {
+        const fg = L.featureGroup(polys);
+        map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
+        rebuildTrajectoryGuides();
+        updateSidebar();
     }
-    // 重新绘制该组所有历史航警
-    drawAllArchiveNotams();
-    updateSidebar();
 }
 
-/* 改变某个航警所属分组的颜色（同一个 CLASSIFY 分组所有航警一起改） */
-function changeGroupColor(code, newColor, exampleIdx) {
-    if (!dict || !dict.CLASSIFY) return;
-    for (const [group, codes] of Object.entries(dict.CLASSIFY)) {
-        if (codes.includes(code)) {
-            groupColors[group] = newColor;
-            break;
+function toggleClusterVisibility(clusterId) {
+    if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
+    const codes = dict.CLASSIFY[clusterId];
+    const indices = [];
+    dict.CODE.forEach((c, idx) => {
+        if (codes.includes(c)) indices.push(idx);
+    });
+    const anyVisible = indices.some(i => visibleState[i] !== false);
+    const nextState = !anyVisible;
+
+    indices.forEach(i => {
+        visibleState[i] = nextState;
+        const poly = polygonAuto[i];
+        if (poly) {
+            if (nextState) poly.addTo(map);
+            else if (map.hasLayer(poly)) map.removeLayer(poly);
         }
-    }
-    // 清除样式缓存，避免悬停时使用旧颜色
-    if (typeof originalPolygonStyles !== 'undefined') {
-        originalPolygonStyles = {};
-    }
-    // 重新绘制该组所有航警
-    drawAllAutoNotams();
+    });
+    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
-/* 复制原始航警 → 美观通知 */
+function changeClusterColor(clusterId, newColor) {
+    const clean = normalizeHex6(newColor);
+    customGroupColors[clusterId] = clean;
+    groupColors[clusterId] = clean;
+    redrawAllNotams();
+    updateSidebar();
+}
+
+function changeGroupColor(code, newColor) {
+    const cid = findClusterKeyForCode(code);
+    if (cid) changeClusterColor(cid, newColor);
+}
+
 function copyRaw(idx) {
-    const raw = dict.RAWMESSAGE?.[idx] || '';
-    // 使用 scripts.js 中定义的通用复制函数
-    if (typeof handleCopy === 'function') {
-        handleCopy(raw);
-    } else {
-        // 回退方案
-        fallbackCopyText(raw);
-    }
+    const raw = dict?.RAWMESSAGE?.[idx] || dict?.COORDINATES?.[idx] || '';
+    handleCopy(raw, '原始航警报文');
 }
 
-/* 回退复制方案（兼容安卓 WebView） */
-function fallbackCopyText(text) {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.left = '-9999px';
-    textarea.style.top = '0';
-    textarea.setAttribute('readonly', '');
-    document.body.appendChild(textarea);
-    
-    const range = document.createRange();
-    range.selectNodeContents(textarea);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    textarea.setSelectionRange(0, text.length);
-    
-    let success = false;
-    try {
-        success = document.execCommand('copy');
-    } catch (e) {
-        console.error('Copy failed:', e);
-    }
-    document.body.removeChild(textarea);
-    
-    if (success) {
-        showNotification('已复制原始航警到剪贴板');
-    } else {
-        showNotification('复制失败，请长按手动复制');
-    }
-}
-
-/* 显示/隐藏单条 */
 function toggleVisibility(idx) {
-    visibleState[idx] = !visibleState[idx];
+    visibleState[idx] = visibleState[idx] === false;
     const poly = polygonAuto[idx];
     if (poly) {
         if (visibleState[idx]) poly.addTo(map);
-        else map.removeLayer(poly);
+        else if (map.hasLayer(poly)) map.removeLayer(poly);
     }
+    rebuildTrajectoryGuides();
     updateSidebar();
 }
-document.getElementById('btnRefresh').onclick = () => {
-    refetchData();
+
+function locateToNotam(index, openPopup = false) {
+    if (!dict || index >= dict.NUM) return;
+    const poly = polygonAuto[index];
+    if (!poly) return;
+    if (visibleState[index] === false) {
+        visibleState[index] = true;
+        poly.addTo(map);
+        rebuildTrajectoryGuides();
+        updateSidebar();
+    }
+    map.flyToBounds(poly.getBounds(), getHudFitOptions(7));
+    if (openPopup) {
+        setTimeout(() => {
+            if (map.hasLayer(poly)) poly.openPopup();
+        }, 680);
+    }
 }
 
-// 自动获取航警批量操作
 function showAllAutoNotams() {
-    if (!dict || dict.NUM === 0) return;
-    for (let i = 0; i < dict.NUM; i++) visibleState[i] = true;
-    polygonAuto.forEach(p => p && p.addTo(map));
+    if (!dict || !dict.NUM) return;
+    for (let i = 0; i < dict.NUM; i++) {
+        visibleState[i] = true;
+        if (polygonAuto[i] && !map.hasLayer(polygonAuto[i])) polygonAuto[i].addTo(map);
+    }
+    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
 function hideAllAutoNotams() {
-    if (!dict || dict.NUM === 0) return;
-    for (let i = 0; i < dict.NUM; i++) visibleState[i] = false;
-    polygonAuto.forEach(p => p && map.removeLayer(p));
+    if (!dict || !dict.NUM) return;
+    for (let i = 0; i < dict.NUM; i++) {
+        visibleState[i] = false;
+        if (polygonAuto[i] && map.hasLayer(polygonAuto[i])) map.removeLayer(polygonAuto[i]);
+    }
+    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
-// 历史航警批量操作
-function showAllArchiveNotams() {
-    if (!archiveDict || archiveDict.NUM === 0) return;
-    for (let i = 0; i < archiveDict.NUM; i++) {
-        archiveVisibleState[i] = true;
-        const poly = polygonArchive[i];
-        if (poly) poly.addTo(map);
-    }
-    updateSidebar();
-}
+// Wire Inspector Header, Tabs, Search & Filter Controls
+document.addEventListener('DOMContentLoaded', () => {
+    syncDrawerLayoutState();
 
-function hideAllArchiveNotams() {
-    if (!archiveDict || archiveDict.NUM === 0) return;
-    for (let i = 0; i < archiveDict.NUM; i++) {
-        archiveVisibleState[i] = false;
-        const poly = polygonArchive[i];
-        if (poly) map.removeLayer(poly);
+    document.querySelectorAll('.seg-tab[data-tab]').forEach(btn => {
+        btn.addEventListener('click', () => switchInspectorTab(btn.dataset.tab));
+    });
+
+    document.getElementById('btnCollapseDrawer')?.addEventListener('click', () => toggleInspectorDrawer(false));
+    document.getElementById('inspectorExpandBtn')?.addEventListener('click', () => toggleInspectorDrawer(true));
+
+    const searchInput = document.getElementById('liveSearchInput');
+    const clearBtn = document.getElementById('btnClearSearch');
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            liveSearchQuery = searchInput.value;
+            if (clearBtn) clearBtn.style.display = liveSearchQuery ? 'inline-flex' : 'none';
+            updateSidebar();
+        });
     }
-    updateSidebar();
-}
-/* 定位 */
-function locateToNotam(index) {
-    if (!dict || index >= dict.NUM) return;
-    try {
-        const points = parseCoordinatesToPoints(dict.COORDINATES[index]);
-        if (points && points.length > 0) {
-            const bounds = L.latLngBounds(points);
-            map.fitBounds(bounds, { padding: [80, 80], maxZoom: 6 });
-        }
-    } catch (e) { console.error(e); }
-}
+    if (clearBtn && searchInput) {
+        clearBtn.addEventListener('click', () => {
+            searchInput.value = '';
+            liveSearchQuery = '';
+            clearBtn.style.display = 'none';
+            updateSidebar();
+        });
+    }
+
+    document.querySelectorAll('#liveFilterBar .filter-pill').forEach(pill => {
+        pill.addEventListener('click', () => {
+            liveFilterMode = pill.dataset.filter || 'all';
+            document.querySelectorAll('#liveFilterBar .filter-pill').forEach(p => p.classList.toggle('active', p === pill));
+            updateSidebar();
+        });
+    });
+
+    document.getElementById('btnShowAllAuto')?.addEventListener('click', showAllAutoNotams);
+    document.getElementById('btnHideAllAuto')?.addEventListener('click', hideAllAutoNotams);
+});

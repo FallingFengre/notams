@@ -1,234 +1,463 @@
 <!DOCTYPE html>
-<html>
-
+<html lang="zh-CN">
 <head>
-    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-    <meta name="viewport" content="initial-scale=1.0, user-scalable=no" />
-    <link rel="stylesheet" href="statics/styles.css">
-    <!-- Leaflet -->
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>NOTAMS · 航图态势台</title>
+    <link rel="icon" href="/favicon.ico" />
     <link rel="stylesheet" href="statics/leaflet/leaflet.css" />
+    <link rel="stylesheet" href="statics/styles.css" />
     <script src="statics/leaflet/leaflet.js"></script>
-    <title>NOTAM落区查阅绘制工具</title>
 </head>
+<body data-basemap="dark">
+    <div id="appRoot" class="hud-viewport">
+        <!-- 全屏无遮挡航图画布 -->
+        <div id="allmap" class="map-canvas" aria-label="航图落区态势画布"></div>
 
-<body>
-    <div class="smoke">
-        <div id="allmap" class="div1"></div>
-
-        <!-- 右侧统一按钮组 -->
-        <div id="sidebarToggle" onclick="toggleSidebar()">航警列表</div>
-        <!-- <div id="manualToggle" onclick="toggleManualDrawer()">手动绘制</div> -->
-
-        <!-- 统一侧边栏 - 包含航警列表和手动绘制两个页面 -->
-        <div id="notamSidebar" class="notam-sidebar">
-            <!-- 航警列表页面 -->
-            <div id="notamListPage" class="sidebar-page">
-                <div id="notamSidebarHeader" class="sidebar-header">
-                    <div class="sidebar-title">航警列表 <span id="notamCount">0</span> 条</div>
-                    <div>
-                        <button id="btnRefresh" title="刷新航警">刷新</button>
-                        <button class="sidebar-close" onclick="toggleSidebar()">×</button>
-                    </div>
+        <!-- 锚点 1：左上角「态势顶栏胶囊（Telemetry Status Pill）」 -->
+        <header id="telemetryPill" class="hud-glass telemetry-pill">
+            <div class="telemetry-main-row">
+                <div class="brand-cluster" title="NOTAMS 航天落区航图态势台">
+                    <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="3 2" />
+                        <path d="M12 4.2L16.2 16.8L12 14.3L7.8 16.8L12 4.2Z" fill="currentColor" />
+                    </svg>
+                    <span class="brand-name">NOTAMS</span>
                 </div>
-                <div id="notamList"></div>
+
+                <span class="hud-divider"></span>
+
+                <div class="status-badge-wrap" id="statusBadgeWrap" title="数据源与采集引擎状态">
+                    <span id="statusDot" class="status-dot status-syncing"></span>
+                    <span id="statusLabel" class="status-label mono-num">SYNCING</span>
+                </div>
+
+                <button id="btnInstallKernel" class="hud-cta-pill" type="button" style="display: none;" title="免命令行自动下载并初始化 Camoufox 无头浏览器内核">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span id="btnInstallKernelText">一键下载内核</span>
+                </button>
+
+                <span class="hud-divider hide-xs"></span>
+
+                <div class="dual-clock hide-xs" title="世界协调时 UTC (Z) 与北京时间 (UTC+8) 实时对照">
+                    <span class="clock-chip">
+                        <span class="clock-tag">UTC</span>
+                        <span id="clockUtc" class="clock-val mono-num">--:--:--Z</span>
+                    </span>
+                    <span class="clock-sep">/</span>
+                    <span class="clock-chip">
+                        <span class="clock-tag">UTC+8</span>
+                        <span id="clockBjt" class="clock-val mono-num">--:--:--</span>
+                    </span>
+                </div>
+
+                <span class="hud-divider"></span>
+
+                <div id="statSummary" class="stat-summary mono-num" title="当前加载的活跃发射窗口组与落区多边形统计">
+                    0 窗口 · 0 落区
+                </div>
+
+                <button id="btnTopRefresh" class="hud-icon-btn" type="button" title="强制同步在线航警与海事警告 (快捷键 R)" aria-label="刷新航警态势">
+                    <svg id="refreshIconSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                        <path d="M3 3v5h5" />
+                        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                        <path d="M16 16h5v5" />
+                    </svg>
+                </button>
             </div>
 
-            <!-- 手动绘制页面 -->
-            <div id="manualDrawPage" class="sidebar-page" style="display: none;">
-                <div class="sidebar-header" id="manualSidebarHeader">
-                    <div class="sidebar-title">手动绘制航警 <span id="manualCount">0</span> 条</div>
-                    <div>
-                        <button class="sidebar-close" onclick="toggleManualDrawer()">×</button>
+            <!-- 非阻塞内联采集进度滚动槽 -->
+            <div id="syncTicker" class="sync-ticker" style="display: none;">
+                <span class="ticker-spinner" aria-hidden="true"></span>
+                <span id="syncTickerText" class="sync-ticker-text mono-num">正在连接数据源同步最新航警...</span>
+            </div>
+        </header>
+
+        <!-- 锚点 2：左下角「单行悬浮指令坞（Floating Command Dock）」 -->
+        <nav id="commandDock" class="hud-glass command-dock" aria-label="航图指令坞">
+            <!-- 底图三态秒切 -->
+            <div class="dock-segment" role="group" aria-label="底图模式切换">
+                <button id="bmDark" class="dock-seg-btn active" type="button" data-basemap="dark" title="暗夜深空蓝战术航图 (快捷键 1)">
+                    暗夜航图
+                </button>
+                <button id="bmLight" class="dock-seg-btn" type="button" data-basemap="light" title="标准浅色矢量底图 (快捷键 2)">
+                    浅色矢量
+                </button>
+                <button id="bmSat" class="dock-seg-btn" type="button" data-basemap="satellite" title="高清卫星影像与路网注记 (快捷键 3)">
+                    高清卫星
+                </button>
+            </div>
+
+            <span class="hud-divider"></span>
+
+            <!-- 态势辅助图层开关 -->
+            <div class="dock-toggles" role="group" aria-label="态势辅助图层">
+                <button id="btnToggleSites" class="dock-btn active" type="button" title="显示/隐藏发射场与回收着陆场矢量地标">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
+                        <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>
+                    </svg>
+                    <span class="dock-btn-label">发射场</span>
+                </button>
+
+                <button id="btnToggleTrajectory" class="dock-btn active" type="button" title="显示/隐藏同窗口多落区大圆航迹引导虚线 (Trajectory Guide)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 19c3.5-8 9.5-13 18-14" stroke-dasharray="3 3"/>
+                        <circle cx="3.5" cy="18.5" r="2" fill="currentColor"/>
+                        <circle cx="20.5" cy="5.5" r="2" fill="currentColor"/>
+                    </svg>
+                    <span class="dock-btn-label">航迹线</span>
+                </button>
+            </div>
+
+            <span class="hud-divider hide-sm"></span>
+
+            <!-- 实时光标经纬度读数器 (DMS + 十进制度同屏) -->
+            <button id="coordReadout" class="coord-readout hide-sm" type="button" title="实时光标航空经纬度读数器（点击复制当前坐标）">
+                <span id="coordModeTag" class="coord-mode-tag mono-num">PTR</span>
+                <span id="coordDms" class="coord-dms mono-num">36°00′00″N 103°00′00″E</span>
+                <span id="coordDec" class="coord-dec mono-num">36.0000°, 103.0000°</span>
+            </button>
+
+            <span class="hud-divider"></span>
+
+            <!-- 工具浮层触发组 -->
+            <div class="dock-actions">
+                <button id="exportButton" class="dock-btn" type="button" title="超采样高清航图导出">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                        <circle cx="8.5" cy="8.5" r="1.5"/>
+                        <polyline points="21 15 16 10 5 21"/>
+                    </svg>
+                    <span class="dock-btn-label">导图</span>
+                </button>
+
+                <button id="btnLogDrawer" class="dock-btn" type="button" title="打开/关闭实时终端日志抽屉 (快捷键 L)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="4 17 10 11 4 5"/>
+                        <line x1="12" y1="19" x2="20" y2="19"/>
+                    </svg>
+                    <span class="dock-btn-label">终端</span>
+                    <span id="logErrorDot" class="log-error-dot" style="display: none;"></span>
+                </button>
+
+                <button id="helpButton" class="dock-btn dock-btn-compact" type="button" title="快捷键与项目帮助 (快捷键 ?)" aria-label="快捷键与帮助">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"/>
+                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+                        <line x1="12" y1="17" x2="12.01" y2="17"/>
+                    </svg>
+                </button>
+            </div>
+        </nav>
+
+        <!-- 高清导图悬浮 Popover -->
+        <section id="exportPopover" class="hud-glass dock-popover" aria-label="高清导图设置" style="display: none;">
+            <div class="popover-header">
+                <span class="popover-title">高清态势图导出</span>
+                <button class="hud-icon-btn hud-icon-sm" type="button" data-close-popover="exportPopover" aria-label="关闭">×</button>
+            </div>
+            <div class="popover-body">
+                <div class="hud-field">
+                    <label for="exportRange">导出视野范围</label>
+                    <div class="field-inline">
+                        <select id="exportRange" class="hud-select">
+                            <option value="current" selected>当前航图视野</option>
+                            <option value="full">全部可见落区（含归档/手动）</option>
+                            <option value="custom">框选自定义区域</option>
+                        </select>
+                        <button id="selectAreaBtn" class="hud-btn hud-btn-secondary" type="button" style="display: none;">框选区域</button>
                     </div>
                 </div>
-                <div id="manualContent">
-                    <!-- 页面切换按钮 -->
-                    <div style="margin-bottom: 10px;">
-                        <button class="page-switch-btn-single" onclick="switchToListPage()">
-                            ← 返回航警列表
-                        </button>
-                    </div>
-                    
-                    <!-- 输入区域 -->
-                    <div class="manual-input-section">
-                        <label style="font-weight: bold; margin-bottom: 8px; display: block; font-size: 14px;">航警内容</label>
-                        <textarea id="warningInput" rows="4" placeholder="输入或粘贴航警内容..." style="width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 6px; font-family: monospace; font-size: 12px; resize: vertical; box-sizing: border-box;"></textarea>
-                        
-                        <div style="display: flex; gap: 10px; align-items: center; margin-top: 10px;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label style="font-size: 12px; color: #555;">颜色</label>
-                                <div class="color-picker-wrapper" onclick="event.stopPropagation();">
-                                    <div class="color-preview" id="manualColorPreview" style="background: #3498db;">
-                                        <input type="color" id="manualColorPicker" class="color-picker" value="#3498db" onchange="document.getElementById('manualColorPreview').style.background = this.value;">
-                                    </div>
-                                </div>
-                            </div>
-                            <button id="btnDrawManual" onclick="drawWarning()" style="flex: 1; background: #3498db; color: white; border: none; padding: 8px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px;">绘制</button>
-                        </div>
-                    </div>
-
-                    <!-- 绘制列表 -->
-                    <div id="manualListContainer">
-                        <div style="padding: 20px; text-align: center; color: #7f8c8d;">暂无手动绘制的航警</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div id="archiveSidebar" class="archive-sidebar">
-            <div id="archiveSidebarHeader" class="sidebar-header">
-                <div class="sidebar-title">历史航警检索</div>
-                <button class="sidebar-close" onclick="toggleArchiveSidebar()">×</button>
-            </div>
-            <div class="sidebar-content" style="padding: 15px; overflow: visible;">
-                <div class="archive-form">
-                    <div class="form-group">
-                        <label>选择日期 (检索的是你所选日期附近而非当天的航警)</label>
-                        <button id="btnSelectDate" class="archive-input date-display-btn">
-                            <span id="selectedDateText">选择日期</span>
-                            <span class="date-picker-arrow">▼</span>
-                        </button>
-                        <div id="calendarPopup" class="calendar-popup">
-                            <div class="date-selector">
-                                <select id="archiveYear" class="archive-input date-part">
-                                    <!-- 动态生成年份选项 -->
-                                </select>
-                                <select id="archiveMonth" class="archive-input date-part">
-                                    <option value="1">1月</option>
-                                    <option value="2">2月</option>
-                                    <option value="3">3月</option>
-                                    <option value="4">4月</option>
-                                    <option value="5">5月</option>
-                                    <option value="6">6月</option>
-                                    <option value="7">7月</option>
-                                    <option value="8">8月</option>
-                                    <option value="9">9月</option>
-                                    <option value="10">10月</option>
-                                    <option value="11">11月</option>
-                                    <option value="12">12月</option>
-                                </select>
-                            </div>
-                            <div id="calendarGrid" class="calendar-grid">
-                                <!-- 动态生成日历 -->
-                            </div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>选择区域</label>
-                        <select id="archiveRegion" class="archive-input">
-                            <option value="internal">内陆及近海区域</option>
-                            <option value="VVTS">VVTS</option>
-                            <option value="RPHI">RPHI</option>
-                            <option value="RJJJ">RJJJ</option>
-                            <option value="KZAK">KZAK</option>
-                            <option value="VCCF">VCCF</option>
+                <div class="field-grid-2">
+                    <div class="hud-field">
+                        <label for="exportFormat">图像格式</label>
+                        <select id="exportFormat" class="hud-select">
+                            <option value="png" selected>PNG 无损</option>
+                            <option value="jpeg">JPEG 轻量</option>
                         </select>
                     </div>
-                    <button id="btnSearchArchive" class="archive-search-btn">开始检索</button>
-                    <button id="btnClearArchive" class="archive-clear-btn">清除历史航警</button>
+                    <div class="hud-field">
+                        <label for="exportQuality">超采样倍率</label>
+                        <select id="exportQuality" class="hud-select">
+                            <option value="1">x1 标准</option>
+                            <option value="2" selected>x2 视网膜</option>
+                            <option value="3">x3 印刷高清</option>
+                            <option value="4">x4 极限超采</option>
+                        </select>
+                    </div>
+                </div>
+                <button id="btnExportImage" class="hud-btn hud-btn-primary hud-btn-block" type="button">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>生成并导出图片</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- 快捷键与帮助 Popover -->
+        <section id="helpPopover" class="hud-glass dock-popover help-popover" aria-label="快捷键与项目说明" style="display: none;">
+            <div class="popover-header">
+                <span class="popover-title">战术台快捷键与参考</span>
+                <button class="hud-icon-btn hud-icon-sm" type="button" data-close-popover="helpPopover" aria-label="关闭">×</button>
+            </div>
+            <div class="popover-body">
+                <div class="shortcut-grid">
+                    <div class="shortcut-row"><span class="kbd-group"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span><span>暗夜航图 / 浅色矢量 / 卫星影像</span></div>
+                    <div class="shortcut-row"><kbd>[</kbd><span>折叠 / 展开右侧情报工作台</span></div>
+                    <div class="shortcut-row"><kbd>/</kbd><span>聚焦实时态势搜索框</span></div>
+                    <div class="shortcut-row"><kbd>R</kbd><span>强制重新拉取在线航警</span></div>
+                    <div class="shortcut-row"><kbd>L</kbd><span>展开 / 收起底部终端日志</span></div>
+                    <div class="shortcut-row"><kbd>Esc</kbd><span>关闭浮层 / 取消框选</span></div>
+                </div>
+                <div class="help-divider"></div>
+                <div class="help-legend">
+                    <div class="legend-item"><span class="legend-line legend-solid"></span><span>航空 NOTAM（FAA / DINS 实线）</span></div>
+                    <div class="legend-item"><span class="legend-line legend-dashdot"></span><span>海事航行警告（MSA / MSI 点划线）</span></div>
+                    <div class="legend-item"><span class="legend-line legend-dashed"></span><span>历史归档落区（虚线）</span></div>
+                </div>
+                <div class="help-divider"></div>
+                <div class="help-links">
+                    <a href="https://notams.aim.faa.gov/notamSearch/" target="_blank" rel="noopener">FAA NOTAM Search</a>
+                    <a href="https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF" target="_blank" rel="noopener">中国海事局航行警告</a>
+                    <a href="https://github.com/FallingFengre/notams" target="_blank" rel="noopener">GitHub 开源仓库</a>
+                    <a href="https://www.bilibili.com/opus/1005673245294198789" target="_blank" rel="noopener">原理与使用指南</a>
                 </div>
             </div>
-        </div>
+        </section>
 
-        <div class="export-btn" id="exportButton">导出</div>
-        <div class="help-btn" id="helpButton">帮助</div>
-        <!-- <div class="custom-btn" id="customButton" onclick="fetchInit()">移除自动绘制落区</div> -->
+        <!-- 底部毛玻璃终端日志抽屉 -->
+        <section id="logPanel" class="hud-glass log-drawer" aria-label="实时采集与解析终端日志">
+            <div class="log-drawer-header">
+                <div class="log-title-group">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    <span>TELEMETRY CONSOLE</span>
+                    <span id="logCountBadge" class="mini-pill mono-num">0</span>
+                </div>
+                <div class="log-controls">
+                    <div class="log-level-pills" role="group" aria-label="日志级别过滤">
+                        <button type="button" class="log-filter-pill active" data-level="ALL">全部</button>
+                        <button type="button" class="log-filter-pill" data-level="INFO">INFO</button>
+                        <button type="button" class="log-filter-pill" data-level="WARNING">WARN</button>
+                        <button type="button" class="log-filter-pill" data-level="ERROR">ERR</button>
+                    </div>
+                    <input id="logSearchInput" class="hud-input log-search-input" type="search" placeholder="过滤日志关键词..." />
+                    <button id="btnClearLogs" class="hud-btn hud-btn-ghost hud-btn-xs" type="button">清空</button>
+                    <button id="btnCloseLogs" class="hud-icon-btn hud-icon-sm" type="button" aria-label="关闭日志">×</button>
+                </div>
+            </div>
+            <div id="logContent" class="log-content mono-num">
+                <div class="log-empty">终端就绪，暂无输出记录</div>
+            </div>
+        </section>
 
-        <div class="export-area" id="exportArea">
-            <div class="export-content">
-                <div class="export-section">
-                    <h4>导出图片设置</h4>
-        
-                    <!-- 导出范围 -->
-                    <div style="margin-bottom: 12px;">
-                        <label style="display: block; margin-bottom: 4px; font-weight: bold;">导出范围</label>
-                        <div style="display: flex; gap: 8px; align-items: center;">
-                            <select id="exportRange" class="archive-input" style="flex: 1;">
-                                <option value="current"  selected>当前地图视图</option>
-                                <option value="full">包含所有落区</option>
-                                <option value="custom">自定义区域</option>
-                            </select>
-                            <button id="selectAreaBtn" class="select-area-btn" style="display: none;">选择区域</button>
+        <!-- 右侧工作台收起时的极简唤醒耳标 -->
+        <button id="inspectorExpandBtn" class="hud-glass inspector-expand-btn" type="button" style="display: none;" title="展开情报工作台 (快捷键 [)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+            </svg>
+            <span>情报台</span>
+            <span id="expandTotalBadge" class="mini-pill mono-num">0</span>
+        </button>
+
+        <!-- 锚点 3：右侧「可折叠三合一情报工作台（Unified Inspector Drawer）」 -->
+        <aside id="inspectorDrawer" class="hud-glass inspector-drawer open" aria-label="三合一航警情报工作台">
+            <!-- 窄屏底部抽屉拖拽手柄 -->
+            <div id="inspectorDragHandle" class="drawer-drag-handle" aria-hidden="true">
+                <span class="drawer-drag-bar"></span>
+            </div>
+
+            <div class="inspector-header">
+                <div class="segmented-tabs" role="tablist" aria-label="情报工作台视图">
+                    <button id="tabBtnLive" class="seg-tab active" role="tab" aria-selected="true" data-tab="live" type="button">
+                        <span>实时态势</span>
+                        <span id="badgeLiveCount" class="tab-badge mono-num">0</span>
+                    </button>
+                    <button id="tabBtnArchive" class="seg-tab" role="tab" aria-selected="false" data-tab="archive" type="button">
+                        <span>历史归档</span>
+                        <span id="badgeArchiveCount" class="tab-badge mono-num">0</span>
+                    </button>
+                    <button id="tabBtnManual" class="seg-tab" role="tab" aria-selected="false" data-tab="manual" type="button">
+                        <span>手动绘区</span>
+                        <span id="badgeManualCount" class="tab-badge mono-num">0</span>
+                    </button>
+                </div>
+                <button id="btnCollapseDrawer" class="hud-icon-btn" type="button" title="收起工作台释放全屏画布 (快捷键 [)" aria-label="收起工作台">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="9 18 15 12 9 6"/>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Tab 1：实时态势 -->
+            <div id="tabPanelLive" class="inspector-panel active" role="tabpanel">
+                <div class="panel-toolbar">
+                    <div class="search-box">
+                        <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <input id="liveSearchInput" class="hud-input search-input" type="text" placeholder="搜索编号 / FIR / 报文关键词 ( / )" autocomplete="off" />
+                        <button id="btnClearSearch" class="search-clear-btn" type="button" style="display: none;" aria-label="清空搜索">×</button>
+                    </div>
+
+                    <div class="filter-bar-row">
+                        <div id="liveFilterBar" class="filter-pills">
+                            <button type="button" class="filter-pill active" data-filter="all">全部</button>
+                            <button type="button" class="filter-pill" data-filter="active">生效·待发</button>
+                            <button type="button" class="filter-pill" data-filter="faa">FAA 航警</button>
+                            <button type="button" class="filter-pill" data-filter="msa">海事 MSA</button>
+                        </div>
+                        <div class="batch-eye-group">
+                            <button id="btnShowAllAuto" class="mini-action-btn" type="button" title="显示全部实时落区">全显</button>
+                            <button id="btnHideAllAuto" class="mini-action-btn" type="button" title="隐藏全部实时落区">全隐</button>
                         </div>
                     </div>
-        
-                    <div style="display: flex; gap: 12px; margin-bottom: 12px;">
-                        <!-- 导出格式 -->
-                        <div style="flex: 1;">
-                            <label style="display: block; margin-bottom: 4px; font-weight: bold;">格式</label>
-                            <select id="exportFormat" class="archive-input" style="width: 100%;">
-                                <option value="png">PNG</option>
-                                <option value="jpeg">JPEG</option>
-                            </select>
+
+                    <!-- 紧凑型近期发射窗口时间轴条 (Mini Timeline Strip) -->
+                    <div id="miniTimelineWrap" class="mini-timeline-wrap" style="display: none;">
+                        <div class="timeline-head">
+                            <span class="timeline-title">发射窗口时间轴</span>
+                            <span id="miniTimelineRangeLabel" class="timeline-span mono-num">--</span>
                         </div>
-                    
-                        <!-- 图片质量 -->
-                        <div style="flex: 1;">
-                            <label style="display: block; margin-bottom: 4px; font-weight: bold;">质量</label>
-                            <select id="exportQuality" class="archive-input" style="width: 100%;">
-                                <option value="1" selected>x1（普通）</option>
-                                <option value="2">x2（标准）</option>
-                                <option value="3">x3（高清）</option>
-                                <option value="4">x4（超清）</option>
-                            </select>
+                        <div id="miniTimelineTrack" class="mini-timeline-track"></div>
+                    </div>
+                </div>
+
+                <div id="notamList" class="inspector-scroll-list">
+                    <div class="empty-state">
+                        <div class="empty-state-title">正在同步实时航警态势</div>
+                        <div class="empty-state-sub">您可随时浏览底图或切换至「手动绘区」解析报文</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab 2：历史归档 -->
+            <div id="tabPanelArchive" class="inspector-panel" role="tabpanel" style="display: none;">
+                <div class="panel-form-card">
+                    <div class="hud-field">
+                        <div class="field-label-row">
+                            <label>检索基准日期</label>
+                            <div class="quick-pills">
+                                <button type="button" class="quick-pill active" data-archive-offset="1">昨天</button>
+                                <button type="button" class="quick-pill" data-archive-offset="3">3天前</button>
+                                <button type="button" class="quick-pill" data-archive-offset="7">7天前</button>
+                            </div>
+                        </div>
+                        <div class="calendar-anchor">
+                            <button id="btnSelectDate" class="hud-select date-trigger-btn" type="button">
+                                <span id="selectedDateText" class="mono-num">选择日期</span>
+                                <span class="date-picker-arrow">▾</span>
+                            </button>
+                            <div id="calendarPopup" class="hud-glass calendar-popup">
+                                <div class="date-selector">
+                                    <select id="archiveYear" class="hud-select"></select>
+                                    <select id="archiveMonth" class="hud-select">
+                                        <option value="1">1月</option>
+                                        <option value="2">2月</option>
+                                        <option value="3">3月</option>
+                                        <option value="4">4月</option>
+                                        <option value="5">5月</option>
+                                        <option value="6">6月</option>
+                                        <option value="7">7月</option>
+                                        <option value="8">8月</option>
+                                        <option value="9">9月</option>
+                                        <option value="10">10月</option>
+                                        <option value="11">11月</option>
+                                        <option value="12">12月</option>
+                                    </select>
+                                </div>
+                                <div id="calendarGrid" class="calendar-grid"></div>
+                            </div>
                         </div>
                     </div>
-                    <button id="btnExportImage" class="archive-search-btn" style="width: 100%;">导出图片</button>
-                </div>
-            </div>
-        </div>
 
-        <div class="expandable-area" id="expandableArea">
-            <div class="expandable-content">
-                <div class="help-section">
-                    <h4>关于NOTAMS</h4><a href="https://tieba.baidu.com/p/5492230455" target="_blank">获取NOTAMS的方式</a>
-                </div>
-                <div class="help-section">
-                    <h4>获取NOTAMS的网站</h4><a href="https://pilotweb.nas.faa.gov" target="_blank">pilotweb.nas.faa.gov</a>
-                </div>
-                <div class="help-section">
-                    <h4>关于本项目/获取帮助</h4>
-                    <a href="https://github.com/FallingFengre/notams" target="_blank">GitHub仓库</a>
-                    <a href="https://www.bilibili.com/opus/1005673245294198789" target="_blank">B站专栏</a>
-                    <a href="https://tieba.baidu.com/p/9298301903" target="_blank">百度贴吧</a>
-                </div>
-                <div class="help-section">
-                    <h4>调试工具</h4><a href="#" onclick="toggleLogPanel(); return false;">查看终端日志</a>
-                </div>
-            </div>
-        </div>
+                    <div class="hud-field">
+                        <label for="archiveRegion">飞行情报区（切换可预览边界）</label>
+                        <select id="archiveRegion" class="hud-select">
+                            <option value="internal">中国内陆及近海全部情报区 (ZB/ZG/ZH/ZJ/ZL/ZP/ZS/ZW/ZY/VH)</option>
+                            <option value="ZJSA">ZJSA · 三亚飞行情报区（南海）</option>
+                            <option value="RPHI">RPHI · 马尼拉飞行情报区（吕宋/菲律宾海）</option>
+                            <option value="VVTS">VVTS · 胡志明飞行情报区</option>
+                            <option value="RJJJ">RJJJ · 福冈飞行情报区（西太）</option>
+                            <option value="KZAK">KZAK · 奥克兰洋区（太平洋远洋）</option>
+                            <option value="VCCF">VCCF · 科伦坡飞行情报区（印度洋）</option>
+                        </select>
+                    </div>
 
-        <div class="log-panel" id="logPanel">
-            <div class="log-header">
-                <span>查看终端日志</span>
-                <div>
-                    <button class="log-clear-btn" onclick="clearLogs()">清空</button>
-                    <button class="log-close-btn" onclick="toggleLogPanel()">×</button>
+                    <div class="form-action-row">
+                        <button id="btnSearchArchive" class="hud-btn hud-btn-primary" type="button" style="flex: 1;">
+                            检索历史航警
+                        </button>
+                        <button id="btnClearArchive" class="hud-btn hud-btn-danger-ghost" type="button">
+                            清除归档
+                        </button>
+                    </div>
+
+                    <div id="archiveProgressWrap" class="inline-progress-box" style="display: none;">
+                        <span class="ticker-spinner"></span>
+                        <span id="archiveProgressText" class="mono-num">正在检索历史航警...</span>
+                    </div>
+                </div>
+
+                <div id="archiveListContainer" class="inspector-scroll-list">
+                    <div class="empty-state">
+                        <div class="empty-state-title">尚未加载历史航警</div>
+                        <div class="empty-state-sub">选择上方日期与情报区，一键回溯历史火箭残骸落区</div>
+                    </div>
                 </div>
             </div>
-            <div class="log-content" id="logContent">
-                <div class="log-empty">暂无日志</div>
-            </div>
-        </div>
 
-        <div id="loadingModal" class="loading-modal">
-            <div class="loading-content">
-                <button class="loading-close-btn" onclick="closeLoadingModal()">×</button>
-                <div class="spinner"></div>
-                <p>正在获取中...<br><br>你可以关闭该窗口<br>这不会影响自动获取</p>
+            <!-- Tab 3：手动绘区 -->
+            <div id="tabPanelManual" class="inspector-panel" role="tabpanel" style="display: none;">
+                <div class="panel-form-card">
+                    <div class="hud-field">
+                        <div class="field-label-row">
+                            <label for="warningInput">粘贴航警报文或坐标串</label>
+                            <span class="field-hint">ICAO / 海事局 / 度分秒自适应</span>
+                        </div>
+                        <div class="preset-pills-row">
+                            <button id="btnPresetSingle" class="preset-pill" type="button" title="填入标准单落区 ICAO NOTAM 示例并自动解析">
+                                ✦ 示例1：单落区标准 NOTAM
+                            </button>
+                            <button id="btnPresetMulti" class="preset-pill" type="button" title="填入跨区域双落区复杂 NOTAM 示例并自动解析">
+                                ✦ 示例2：跨区多落区 NOTAM
+                            </button>
+                        </div>
+                        <textarea id="warningInput" class="hud-textarea mono-num" rows="4" placeholder="粘贴完整 ICAO NOTAM（自动提取编号/高度/窗口/多区域）、中国海事局航警（如 19-14.25N/112-28.12E）或连续坐标串..."></textarea>
+                    </div>
+
+                    <div class="manual-submit-row">
+                        <label class="color-swatch-btn" title="选择落区渲染主题色">
+                            <span id="manualColorPreview" class="color-swatch-dot" style="background: #22d3ee;"></span>
+                            <span class="color-swatch-label">色板</span>
+                            <input type="color" id="manualColorPicker" value="#22d3ee" />
+                        </label>
+                        <button id="btnDrawManual" class="hud-btn hud-btn-primary" type="button" style="flex: 1;">
+                            解析并绘制落区
+                        </button>
+                    </div>
+                </div>
+
+                <div id="manualListContainer" class="inspector-scroll-list">
+                    <div class="empty-state">
+                        <div class="empty-state-title">暂无手动绘区</div>
+                        <div class="empty-state-sub">点击上方示例胶囊体验智能解析，支持跨 180° 日界线与自交几何修复</div>
+                    </div>
+                </div>
             </div>
-        </div>
+        </aside>
+
+        <!-- 玻璃态非阻塞通知堆栈 -->
+        <div id="toastContainer" class="toast-container" aria-live="polite"></div>
     </div>
-    <script src="scripts/notamsDrawer.js"></script>
-    <script src="scripts/buttons.js"></script>
-    <script src="scripts/scripts.js"></script>
+
     <script src="statics/leaflet/leaflet-image.js"></script>
-    <script src="scripts/customAreaSelect.js"></script>
+    <script src="scripts/notification.js"></script>
+    <script src="scripts/scripts.js"></script>
     <script src="scripts/dataFetching.js"></script>
     <script src="scripts/sidebar.js"></script>
     <script src="scripts/archiveSearch.js"></script>
-    <script src="scripts/notification.js"></script>
+    <script src="scripts/notamsDrawer.js"></script>
+    <script src="scripts/customAreaSelect.js"></script>
     <script src="scripts/exportImage.js"></script>
+    <script src="scripts/buttons.js"></script>
 </body>
-
 </html>

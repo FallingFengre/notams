@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 import config
+from service.paths import get_cache_path
 
 # 调试模式：True时不过滤过期航警
 DEBUG = False
@@ -606,8 +607,8 @@ def MSI_NAV_SEARCH():
     """
     print("[进度] 开始爬取U.S. Maritime Administration海警...")
     
-    # 缓存文件路径
-    cache_file = 'msi_result.json'
+    # 缓存文件路径（统一使用跨平台可写目录）
+    cache_file = str(get_cache_path('msi_result.json'))
     cache_timeout = config.MSI_FETCH_EXPIRE_TIME
     
     # 检查缓存

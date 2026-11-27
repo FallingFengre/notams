@@ -1,89 +1,193 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NOTAMS · 航图态势台</title>
+    <link rel="icon" href="/favicon.ico" />
     <style>
-        body {
+        :root {
+            --bg-deep: #060b14;
+            --bg-grid: rgba(56, 189, 248, 0.06);
+            --accent-cyan: #22d3ee;
+            --accent-blue: #3b82f6;
+            --text-primary: #e2e8f0;
+            --text-muted: #64748b;
+            --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+            --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+        }
+
+        * {
+            box-sizing: border-box;
             margin: 0;
             padding: 0;
-            display: flex;
-            justify-content: center;
-            align-items: center;
+        }
+
+        body {
             height: 100vh;
-            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
-            font-family: "微软雅黑", Arial, sans-serif;
-            color: white;
+            width: 100vw;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background:
+                radial-gradient(circle at 50% 42%, rgba(34, 211, 238, 0.12), transparent 55%),
+                linear-gradient(to right, var(--bg-grid) 1px, transparent 1px),
+                linear-gradient(to bottom, var(--bg-grid) 1px, transparent 1px),
+                var(--bg-deep);
+            background-size: 100% 100%, 36px 36px, 36px 36px, 100% 100%;
+            font-family: var(--font-sans);
+            color: var(--text-primary);
+            user-select: none;
         }
 
-        .container {
+        .hud-card {
+            position: relative;
+            padding: 36px 44px;
+            border-radius: 18px;
+            background: rgba(11, 18, 32, 0.78);
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
             text-align: center;
+            min-width: 320px;
         }
 
-        .logo {
-            font-size: 64px;
-            margin-bottom: 20px;
-            animation: bounce 1s infinite;
+        .orbit-wrap {
+            position: relative;
+            width: 72px;
+            height: 72px;
+            margin: 0 auto 22px;
+        }
+
+        .orbit-svg {
+            width: 72px;
+            height: 72px;
+            overflow: visible;
+        }
+
+        .orbit-ring {
+            transform-origin: 36px 36px;
+            animation: orbitSpin 2.4s linear infinite;
+        }
+
+        .orbit-ring-reverse {
+            transform-origin: 36px 36px;
+            animation: orbitSpinReverse 4.2s linear infinite;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 10px;
+            margin-bottom: 10px;
+            border-radius: 999px;
+            background: rgba(34, 211, 238, 0.1);
+            border: 1px solid rgba(34, 211, 238, 0.28);
+            font-family: var(--font-mono);
+            font-size: 11px;
+            letter-spacing: 0.12em;
+            color: var(--accent-cyan);
+        }
+
+        .pulse-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--accent-cyan);
+            box-shadow: 0 0 8px var(--accent-cyan);
+            animation: pulse 1.4s ease-in-out infinite;
         }
 
         .title {
-            font-size: 28px;
-            font-weight: bold;
-            margin-bottom: 10px;
+            font-size: 20px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            margin-bottom: 8px;
         }
 
-        .spinner {
-            width: 50px;
-            height: 50px;
-            margin: 30px auto;
-            border: 4px solid rgba(255, 255, 255, 0.3);
-            border-top: 4px solid white;
-            border-right: 4px solid white;
-            border-radius: 50%;
-            animation: spin 1.2s linear infinite;
+        .telemetry {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            font-size: 12px;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
         }
 
-        .text {
-            font-size: 14px;
-            opacity: 0.9;
+        @keyframes orbitSpin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
         }
 
-        @keyframes spin {
-            0% {
-                transform: rotate(0deg);
-            }
-            100% {
-                transform: rotate(360deg);
-            }
+        @keyframes orbitSpinReverse {
+            from { transform: rotate(360deg); }
+            to { transform: rotate(0deg); }
         }
 
-        @keyframes bounce {
-            0%, 100% {
-                transform: translateY(0);
-            }
-            50% {
-                transform: translateY(-15px);
-            }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.82); }
         }
     </style>
 </head>
 <body>
-<div class="container">
-    <div class="title">NOTAM落区绘制工具</div>
-    <div class="spinner"></div>
-    <div class="text">正在加载...</div>
-</div>
-<script>
-    function waitForServer() {
-        fetch("/")
-            .then(() => {
-                window.location.href = "/";
-            })
-            .catch(() => {
-                setTimeout(waitForServer, 500);
-            });
-    }
+    <div class="hud-card">
+        <div class="orbit-wrap">
+            <svg class="orbit-svg" viewBox="0 0 72 72" fill="none">
+                <circle cx="36" cy="36" r="30" stroke="rgba(148,163,184,0.16)" stroke-width="1" stroke-dasharray="3 3" />
+                <g class="orbit-ring">
+                    <circle cx="36" cy="36" r="28" stroke="url(#gradCyan)" stroke-width="2" stroke-linecap="round" stroke-dasharray="56 120" />
+                    <circle cx="36" cy="8" r="3" fill="#22d3ee" />
+                </g>
+                <g class="orbit-ring-reverse">
+                    <circle cx="36" cy="36" r="19" stroke="rgba(59,130,246,0.45)" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="28 95" />
+                </g>
+                <path d="M36 24L41.5 39.5L36 36.2L30.5 39.5L36 24Z" fill="#e2e8f0" stroke="#22d3ee" stroke-width="1" stroke-linejoin="round" />
+                <defs>
+                    <linearGradient id="gradCyan" x1="8" y1="8" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                        <stop stop-color="#22d3ee" />
+                        <stop offset="1" stop-color="#3b82f6" stop-opacity="0.1" />
+                    </linearGradient>
+                </defs>
+            </svg>
+        </div>
+        <div class="badge"><span class="pulse-dot"></span>AERO TELEMETRY HUD</div>
+        <div class="title">NOTAMS 航图态势台</div>
+        <div class="telemetry">
+            <span id="bootClock">--:--:-- Z</span>
+            <span>·</span>
+            <span id="bootStatus">INITIALIZING CORE...</span>
+        </div>
+    </div>
+    <script>
+        function tickBootClock() {
+            const now = new Date();
+            const hh = String(now.getUTCHours()).padStart(2, '0');
+            const mm = String(now.getUTCMinutes()).padStart(2, '0');
+            const ss = String(now.getUTCSeconds()).padStart(2, '0');
+            const el = document.getElementById('bootClock');
+            if (el) el.textContent = `${hh}:${mm}:${ss} Z`;
+        }
+        tickBootClock();
+        setInterval(tickBootClock, 1000);
 
-    waitForServer();
-</script>
+        function waitForServer() {
+            fetch('/')
+                .then(r => {
+                    if (r.ok) {
+                        window.location.href = '/';
+                    } else {
+                        setTimeout(waitForServer, 350);
+                    }
+                })
+                .catch(() => setTimeout(waitForServer, 350));
+        }
+        waitForServer();
+    </script>
 </body>
 </html>

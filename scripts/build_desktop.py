@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Cross-platform desktop packaging script for NOTAMS (macOS / Windows / Linux).
+
+Usage:
+    python3 scripts/build_desktop.py              # Build --onedir bundle + OS archive/DMG
+    python3 scripts/build_desktop.py --no-archive # Only run PyInstaller --onedir
+    python3 scripts/build_desktop.py --clean      # Clean build/ and dist/ before building
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SPEC_FILE = PROJECT_ROOT / "notams.spec"
+DIST_DIR = PROJECT_ROOT / "dist"
+BUILD_DIR = PROJECT_ROOT / "build"
+
+
+def _arch_tag() -> str:
+    machine = platform.machine().lower()
+    if machine in ("amd64", "x86_64", "x64"):
+        return "x64"
+    if machine in ("arm64", "aarch64"):
+        return "arm64"
+    return machine or "unknown"
+
+
+def _write_portable_config(target_path: Path, browser_mode: bool) -> None:
+    cfg = configparser.ConfigParser()
+    src_cfg = PROJECT_ROOT / "config.ini"
+    if src_cfg.exists():
+        cfg.read(src_cfg, encoding="utf-8")
+    if "SERVER" not in cfg:
+        cfg["SERVER"] = {}
+    cfg["SERVER"]["host"] = cfg["SERVER"].get("host", "127.0.0.1")
+    cfg["SERVER"]["port"] = cfg["SERVER"].get("port", "5000")
+    cfg["SERVER"]["browser_mode"] = "true" if browser_mode else "false"
+    with open(target_path, "w", encoding="utf-8") as f:
+        f.write("# NOTAMS 便携配置文件（目录可写时优先生效；只读安装目录自动回退至用户目录）\n")
+        cfg.write(f)
+
+
+def build_macos_dmg(app_bundle: Path, arch: str) -> Path | None:
+    dmg_path = DIST_DIR / f"NOTAMS-macOS-{arch}.dmg"
+    hdiutil = shutil.which("hdiutil")
+    if not hdiutil:
+        print("[跳过] 未检测到系统 hdiutil，保留 .app 产物。")
+        return None
+    if dmg_path.exists():
+        dmg_path.unlink()
+    staging = BUILD_DIR / "dmg_staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(app_bundle, staging / app_bundle.name, symlinks=True)
+    try:
+        os.symlink("/Applications", staging / "Applications")
+    except OSError:
+        pass
+
+    cmd = [
+        hdiutil,
+        "create",
+        "-volname",
+        "NOTAMS 航图态势台",
+        "-srcfolder",
+        str(staging),
+        "-ov",
+        "-format",
+        "UDZO",
+        str(dmg_path),
+    ]
+    print(f"[打包] 正在使用 hdiutil 压制 DMG: {dmg_path.name} ...")
+    subprocess.run(cmd, check=True)
+    return dmg_path
+
+
+def package_windows(arch: str) -> Path:
+    bundle_dir = DIST_DIR / "notamChecker"
+    if not bundle_dir.exists():
+        raise FileNotFoundError(f"未找到打包目录: {bundle_dir}")
+    # Portable config next to exe (default browser_mode=false for pywebview, auto-fallback if missing)
+    _write_portable_config(bundle_dir / "config.ini", browser_mode=False)
+    archive_base = DIST_DIR / f"NOTAMS-Windows-{arch}-portable"
+    zip_path = shutil.make_archive(str(archive_base), "zip", root_dir=DIST_DIR, base_dir="notamChecker")
+    return Path(zip_path)
+
+
+def package_linux(arch: str) -> Path:
+    bundle_dir = DIST_DIR / "notams"
+    if not bundle_dir.exists():
+        raise FileNotFoundError(f"未找到打包目录: {bundle_dir}")
+    # Default browser_mode=true on Linux to avoid webkit2gtk ABI mismatch across distros
+    _write_portable_config(bundle_dir / "config.ini", browser_mode=True)
+    archive_base = DIST_DIR / f"NOTAMS-Linux-{arch}-portable"
+    tar_path = shutil.make_archive(str(archive_base), "gztar", root_dir=DIST_DIR, base_dir="notams")
+    return Path(tar_path)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build cross-platform NOTAMS desktop bundle.")
+    parser.add_argument("--clean", action="store_true", help="Clean build/ and dist/ before building")
+    parser.add_argument("--no-archive", action="store_true", help="Skip DMG / ZIP / TAR.GZ compression")
+    parser.add_argument("--console", action="store_true", help="Keep console window visible on Windows/macOS")
+    args = parser.parse_args()
+
+    if not SPEC_FILE.exists():
+        print(f"[错误] 缺少 spec 文件: {SPEC_FILE}", file=sys.stderr)
+        return 1
+
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        print("[错误] 当前环境未安装 PyInstaller，请先执行: pip install pyinstaller", file=sys.stderr)
+        return 1
+
+    if args.clean:
+        for folder in (BUILD_DIR, DIST_DIR):
+            if folder.exists():
+                print(f"[清理] 删除 {folder}")
+                shutil.rmtree(folder)
+
+    env = os.environ.copy()
+    if args.console:
+        env["NOTAMS_BUILD_CONSOLE"] = "1"
+
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(SPEC_FILE)]
+    print(f"[构建] 执行: {' '.join(cmd)}")
+    subprocess.run(cmd, cwd=str(PROJECT_ROOT), env=env, check=True)
+
+    arch = _arch_tag()
+    artifacts = []
+
+    if sys.platform == "darwin":
+        app_path = DIST_DIR / "NOTAMS.app"
+        if app_path.exists():
+            artifacts.append(app_path)
+            if not args.no_archive:
+                dmg = build_macos_dmg(app_path, arch)
+                if dmg:
+                    artifacts.append(dmg)
+    elif sys.platform == "win32":
+        exe_dir = DIST_DIR / "notamChecker"
+        artifacts.append(exe_dir)
+        if not args.no_archive:
+            artifacts.append(package_windows(arch))
+    else:
+        lin_dir = DIST_DIR / "notams"
+        _write_portable_config(lin_dir / "config.ini", browser_mode=True)
+        artifacts.append(lin_dir)
+        if not args.no_archive:
+            artifacts.append(package_linux(arch))
+
+    print("\n" + "=" * 60)
+    print("桌面端打包完成！产物列表：")
+    for item in artifacts:
+        print(f"  - {item}")
+    print("说明：首次在线拉取 FAA 航警时，可在界面左上角点击「一键下载内核」自动拉取 Camoufox。")
+    print("=" * 60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

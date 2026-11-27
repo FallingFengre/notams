@@ -1,140 +1,114 @@
-# 安装与使用文档
+# 安装、多端打包与使用文档
 
-本文档说明 `notams`（航行通告火箭发射落区解析与可视化工具）的本地部署、配置参数、内置离线示例验证方法及跨平台使用注意事项。
+本文档说明 `notams`（航行通告与海事航警落区解析 & 高密度航图态势台）的源码部署、跨平台桌面打包、Docker 容器化共享运行、数据目录规范及离线验证方法。
 
 ---
 
 ## 1. 环境要求
 
-- **操作系统**：Windows 10/11、macOS（Apple Silicon / Intel）或 Linux
-- **Python 版本**：Python 3.10 及以上（建议 3.10 ~ 3.12）
-- **网络环境**：实时抓取在线 NOTAM、海事航警或加载地图底图瓦片时需联网；**离线模式下可使用“手动绘制”功能直接验证坐标解析与几何计算**
+- **操作系统**：Windows 10/11、macOS（Apple Silicon / Intel）或 Linux（x86_64 / arm64）
+- **Python 版本**：Python 3.10 及以上（建议 3.10 ~ 3.12；已移除冗余 `pandas` 依赖，安装包体积大幅缩减）
+- **网络环境**：实时抓取在线 FAA NOTAM、中国海事局 MSA 航行警告或加载高德瓦片时需联网；**无内核或完全离线模式下，「手动绘区」与本地已有缓存查看始终 100% 可用**。
 
 ---
 
-## 2. 安装步骤
+## 2. 安装与启动方式
 
-### 方式一：源码运行（推荐，跨平台通用）
+### 方式一：源码直接运行（跨平台通用）
 
-1. **克隆或下载仓库**
+1. **克隆仓库并进入目录**
    ```bash
-   # 华中科技大学校内 Git 主仓库
    git clone https://git.hust.edu.cn/U202311386/notams.git
-   # 或 GitHub 公开镜像
-   # git clone https://github.com/FallingFengre/notams.git
+   # 或 GitHub 镜像: git clone https://github.com/FallingFengre/notams.git
    cd notams
    ```
 
-2. **创建并激活虚拟环境（可选但推荐）**
+2. **创建虚拟环境并安装精简依赖**
    ```bash
    python3 -m venv .venv
-   # macOS / Linux:
-   source .venv/bin/activate
-   # Windows PowerShell:
-   # .venv\Scripts\Activate.ps1
-   ```
-
-3. **安装 Python 依赖**
-   ```bash
+   source .venv/bin/activate   # Windows PowerShell: .venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
-   > 说明：`pywin32` 仅在 Windows 平台安装，macOS / Linux 下会自动跳过。
 
-4. **首次下载 Camoufox 无头浏览器内核**
+3. **启动应用（支持免命令行一键安装浏览器内核）**
    ```bash
-   python3 -m camoufox fetch
+   python3 main.py
    ```
-   > 若仅需使用本地离线解析、手动输入绘制功能（不拉取 FAA 在线接口），可暂不执行该步骤。
+   > **免命令行内核初始化**：若本机尚未下载 Camoufox 无头浏览器内核，界面左上角态势胶囊会显示 `NEED KERNEL` 与 **「一键下载内核」** 按钮，点击即可在后台自动下载并实时回显日志，也可提前执行 `python3 -m camoufox fetch`。
 
-### 方式二：Windows 预编译安装包
+### 方式二：`uvx` / `pipx` 命令行直接启动
 
-Windows 用户也可直接从 [GitHub Releases](https://github.com/FallingFengre/notams/releases) 下载已打包版本，解压后运行 `notamChecker.exe`（配置文件位于 `_internal/config.ini`）。
-
----
-
-## 3. 启动与运行模式
-
-在项目根目录执行：
+仓库内置标准 PEP 621 `pyproject.toml` 与 `notams` 命令入口：
 
 ```bash
-python3 main.py
+# 使用 uvx 零全局污染运行
+uvx --from . notams
+
+# 或使用 pipx 安装为全局命令
+pipx install .
+notams
 ```
 
-`main.py` 启动后台 Flask Web 服务（默认 `http://127.0.0.1:5000`），并根据 `config.ini` 中的 `[SERVER] browser_mode` 自动选择展示方式：
+### 方式三：跨平台桌面独立打包（macOS / Windows / Linux）
 
-- **浏览器模式（`browser_mode = true`，默认推荐，跨平台稳定）**
-  自动调起系统默认浏览器访问 `http://127.0.0.1:5000`，终端按 `Ctrl-C` 退出程序。
-- **桌面窗口模式（`browser_mode = false`）**
-  通过 `pywebview` 弹出独立桌面窗口展示界面，关闭窗口即自动退出服务。
+项目提供 `notams.spec`（`--onedir` 目录模式，冷启动快、杀软误报低）与统一构建脚本 `scripts/build_desktop.py`：
 
-此外，仓库根目录提供命令行辅助菜单脚本：
 ```bash
-bash run.sh
+pip install pyinstaller
+python3 scripts/build_desktop.py --clean
 ```
 
----
+各平台自动生成的发行产物位于 `dist/`：
+- **macOS**：生成 `dist/NOTAMS.app` 标准应用包，并自动调用系统 `hdiutil` 压制 `dist/NOTAMS-macOS-<arch>.dmg` 镜像。
+- **Windows**：生成 `dist/notamChecker/` 便携目录与 `dist/NOTAMS-Windows-<arch>-portable.zip`。
+- **Linux**：生成 `dist/notams/` 与 `dist/NOTAMS-Linux-<arch>-portable.tar.gz`，自动写入 `browser_mode = true` 以规避不同发行版 `webkit2gtk` ABI 差异。
 
-## 4. `config.ini` 配置说明
+### 方式四：Docker / NAS 容器化部署（多设备浏览器零安装共享）
 
-项目通过根目录的 `config.ini`（由 `config.py` 读取）管理运行时参数：
+仓库提供开箱即用的 `Dockerfile` 与 `compose.yaml`（镜像构建阶段已预拉取 Camoufox 内核，默认监听 `0.0.0.0:5000`）：
 
-| 配置节 | 参数名 | 默认值 | 说明 |
-|---|---|---|---|
-| `[ICAO]` | `codes` | `ZBPE ZGZU ZHWH ...` | 需要监控的飞行情报区（FIR）或机场 ICAO 代码，空格分隔 |
-| `[SERVER]` | `host` | `127.0.0.1` | Flask 服务监听地址 |
-| `[SERVER]` | `port` | `5000` | Flask 服务监听端口 |
-| `[SERVER]` | `browser_mode` | `true` | `true` 使用默认浏览器访问；`false` 使用 `pywebview` 桌面窗口 |
-| `[WEBVIEW]` | `host` | `127.0.0.1` | 前端访问/桌面窗口连接的主机地址 |
-| `[WEBVIEW]` | `port` | `5000` | 前端访问/桌面窗口连接的端口 |
-| `[PLAYWRIGHT]` | `page_wait_seconds` | `10` | 无头浏览器打开目标查询页后的初始化等待时间（秒） |
-| `[PLAYWRIGHT]` | `max_retries` | `3` | 单次请求失败后的最大重试次数 |
-| `[PLAYWRIGHT]` | `channel` / `window_x` / `window_y` | `auto` / `-32000` | 兼容早期版本的保留字段，当前无头模式无需窗口偏移 |
+```bash
+docker compose up -d --build
+```
 
-数据源开关（`FETCH_FNS`、`FETCH_MSA`、`FETCH_MSI`、`FETCH_DINS`）与本地缓存过期时间（`FETCH_EXPIRE_TIME = 600` 秒）可在 `config.py` 中调整。
+启动后，局域网内任意 Windows / Mac / Linux / 平板 / 手机浏览器访问 `http://<宿主机IP>:5000` 即可共享使用航图态势台，配置与缓存持久化在 `notams_data` 数据卷（`/data`）。
 
 ---
 
-## 5. 快速功能验证与离线示例数据
+## 3. 配置与跨平台数据目录规则（`service/paths.py`）
 
-### 5.1 Web 界面功能操作
+程序自动区分**只读静态资源**（`web/`、`icon.ico`）与**用户可写数据**（`config.ini`、`notam_results.json`），按以下优先级解析可写目录：
 
-1. **自动拉取与落区查看**：启动后页面自动调用 `GET /fetch`，按生效时间窗将航警聚类并分色渲染；点击右上角 **“航警列表”** 可展开列表，悬停高亮、点击飞至对应区域并查看完整原始通告与高度限制（米）。
-2. **底图切换**：支持高德地图矢量图层、高德卫星影像图层与天地图切换，落区多边形颜色池随底图明暗自动切换以保持对比度。
-3. **手动输入 NOTAM 解析绘制（可完全离线验证）**：
-   在 **“航警列表 → 手动绘制”** 中粘贴任意以下公开标准格式航警报文并点击 **“绘制”**，即可立即完成坐标提取与地图多边形渲染：
+1. **显式环境变量**：若设置 `NOTAMS_DATA_DIR=/path/to/dir`，强制使用该目录。
+2. **便携模式（Portable）**：在非受限目录（非 `/Applications/*.app`、`Program Files`、`/opt`、`AppImage`）下，若项目根目录或可执行文件旁存在可写的 `config.ini`，直接就地读写。
+3. **系统标准用户目录（只读安装位置自动回退，杜绝 `PermissionError`）**：
+   - **macOS**：`~/Library/Application Support/notams`
+   - **Windows**：`%APPDATA%\notams`
+   - **Linux**：`$XDG_CONFIG_HOME/notams`（默认 `~/.config/notams`）
 
-   **示例 1（标准单区域 ICAO NOTAM）**：
-   ```text
-   A1690/23 - A TEMPORARY DANGER AREA ESTABLISHED BOUNDED BY: N392852E0955438-N385637E0955854-N390118E0970056-N393335E0965708 BACK TO START. VERTICAL LIMITS:SFC-UNL. SFC - UNL, 06 JUL 03:18 2023 UNTIL 06 JUL 04:45 2023. CREATED: 05 JUL 07:40 2023
-   ```
+此外支持环境变量覆盖服务监听参数：`NOTAMS_HOST`、`NOTAMS_PORT`、`NOTAMS_BROWSER_MODE`、`NOTAMS_NO_OPEN_BROWSER`。
 
-   **示例 2（含多组混合精度坐标的跨区域 NOTAM，内置于 `service/notam.py`）**：
-   ```text
-   B1145/14 NOTAMN
-   Q) RPHI/QWMLW/IV/BO /W /000/666/1921N11902E
-   A)RPHI XXXX YYYY B) 1412201100 C) 1412221500 EST
-   D) DAILY 0100-0430 0600-0900
-   E)SPECIAL OPS (AEROSPACE FLT ACT) WILL BE CONDUCTED BY CHINA.
-   EST FALL AREA OF UNBURNED DEBRIS WI:
-   193600N 1183100E - 193300N1193400E - 19 06 00N 1193300E - 1909N 118 3000E - 19 36N 11831E
-   EST FALL AREA OF UNBURNED DEBRIS WI:
-   191100N1241800E 190500N 1251500E; 183900.00N 1251200E TO N18 44 00 E124 16 00 - N191100E124180000
-   F)SFC G) FT666
-   ```
+---
 
-4. **历史航警检索与图片导出**：点击页面底部功能按钮可按日期和 FIR 区域检索历史归档航警（`POST /fetch_archive`），或选择“当前地图视图 / 包含所有落区 / 自定义区域”进行 x1–x4 倍率高清图像导出。
+## 4. 航图态势台核心功能与快捷键
 
-### 5.2 本地解析器离线单测
+- **左上角「态势顶栏胶囊」**：实时双时钟对照（`UTC (Z)` 与 `UTC+8 北京时间`）、活跃发射窗口与落区统计、采集阶段内联滚动日志、免命令行内核下载与一键刷新（`R`）。
+- **左下角「悬浮指令坞」**：
+  - **底图三态秒切（快捷键 `1` / `2` / `3`）**：`暗夜航图`（深空蓝战术滤镜，默认）/ `浅色矢量` / `高清卫星`，落区高对比度色板随底图自动适配。
+  - **态势辅助开关**：发射场/回收场矢量地标开关、同窗口多落区**大圆航迹引导虚线（Trajectory Guide）**、实时光标 `DMS + 十进制度` 经纬度读数器。
+  - **高清导图 Popover**：支持当前视野 / 全部可见落区（含实时、历史归档与手动绘区）/ 框选区域及 `x1~x4` 超采样导出。
+  - **终端日志抽屉（`L`）** 与 **快捷键帮助浮层（`?`）**。
+- **右侧「可折叠三合一情报工作台」（快捷键 `[` 折叠释放 100% 画布，窄屏自适应底部抽屉）**：
+  - **`实时态势`**：关键词/FIR 搜索（`/` 聚焦）、来源/生效状态胶囊筛选、近期窗口时间轴条（Mini Timeline Strip）、发射任务窗口组卡片（方位提示、跳秒倒计时、球面面积 `km²` 与包络尺度 `km`）。
+  - **`历史归档`**：内嵌快捷日期胶囊（昨天 / 3天前 / 7天前）、日历与 FIR 边界预览。
+  - **`手动绘区`**：内置单落区与跨区多落区 2 个一键示例胶囊，后端 `NotamParser` + 前端多格式双保险解析（支持跨 180° 日界线与自交多边形修复），地图弹窗支持一键复制 `原始报文` / `标准坐标串` / `GeoJSON`。
 
-无需联网即可运行仓库全部离线单元测试（5 项用例）或直接验证 `service/notam.py` 核心解析输出：
+---
+
+## 5. 离线单元测试验证
+
+无需联网即可运行全量单元测试（覆盖 `NotamParser`、几何重叠、跨平台路径解析、`POST /api/parse_manual` 及无 `pandas` 排序去重逻辑）：
+
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -c "from service.notam import raw, test_parse_notam; test_parse_notam(raw)"
 ```
-
----
-
-## 6. 已知限制与跨平台说明
-
-- **图像本地保存接口（`/save_image`）与跨平台导出**：Windows 桌面模式下可弹出 `tkinter.filedialog` 另存为对话框并自动复制图片到剪贴板（`win32clipboard`）；macOS / Linux 下服务端返回 `fallback_download: true`，前端 `exportImage.js` 自动通过浏览器下载保存导出图片。
-- **在线数据源依赖外部网络**：FAA FNS 站点位于海外，部分网络出口可能受限或触发高频访问限制；程序内置 10 分钟缓存（`FETCH_EXPIRE_TIME = 600`）以避免短时间重复拉取。

@@ -1,154 +1,171 @@
-// 检测是否在 PyWebView 环境中
+// ==========================================================================
+// NOTAMS · Supersampled High-DPI Tactical Map Image Exporter
+// Fixes missing FontAwesome spinner & includes Live + Archive + Manual zones
+// ==========================================================================
+
 const isPyWebView = typeof window.pywebview !== 'undefined';
 
 function triggerBrowserDownload(dataURL, fileName) {
-  const link = document.createElement('a');
-  link.download = fileName;
-  link.href = dataURL;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+    const link = document.createElement('a');
+    link.download = fileName;
+    link.href = dataURL;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
 }
 
-// 主导出函数 (使用 leaflet-image)
-async function exportMapAsImage() {
-  const exportBtn = document.getElementById('btnExportImage');
-  const originalText = exportBtn.innerHTML;
-  const originalBg = exportBtn.style.background;
-  exportBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 导出中... 0%';
-  exportBtn.disabled = true;
-  exportBtn.style.background = 'linear-gradient(to right, #2980b9 0%, #e0e0e0 0%)';
+function collectAllVisibleDropZones() {
+    const all = [];
 
-  try {
-    const range = document.getElementById('exportRange').value;
-    const format = document.getElementById('exportFormat').value;
-    const quality = parseInt(document.getElementById('exportQuality').value) || 3;
-
-    // 处理不同的导出范围
-    let cropBounds = null;
-    if (range === 'custom') {
-      // 自定义区域 - 保存裁剪坐标，不调整视图
-      const customBounds = window.getCustomBounds ? window.getCustomBounds() : null;
-      const customPixelBounds = window.getCustomPixelBounds ? window.getCustomPixelBounds() : null;
-      if (!customBounds || !customPixelBounds) {
-        showNotification('请先选择导出区域', 'info');
-        exportBtn.innerHTML = originalText;
-        exportBtn.disabled = false;
-        exportBtn.style.background = originalBg;
-        return;
-      }
-      cropBounds = customPixelBounds;
-    } else if (range === 'full') {
-      // 包含所有落区
-      const visiblePolygons = [];
-
-      const visibleManualPolygons = manualNotams
-        .filter(notam => manualVisibleState[notam.id] !== false && notam.polygon)
-        .map(notam => notam.polygon);
-      visiblePolygons.push(...visibleManualPolygons);
-
-      const visibleAutoPolygons = polygonAuto
-        .filter((poly, idx) => visibleState[idx] !== false && poly);
-      visiblePolygons.push(...visibleAutoPolygons);
-
-      if (visiblePolygons.length > 0) {
-        const tempGroup = L.featureGroup(visiblePolygons);
-        const bounds = tempGroup.getBounds();
-        map.fitBounds(bounds, { padding: [10, 10] });
-        await new Promise(resolve => setTimeout(resolve, 500));
-      }
+    if (Array.isArray(polygonAuto)) {
+        polygonAuto.forEach((poly, idx) => {
+            if (poly && visibleState[idx] !== false && map.hasLayer(poly)) {
+                all.push(poly);
+            }
+        });
     }
-    // 如果是 current 则不需要调整视图
 
-    // 使用增强版 leaflet-image（支持高DPI和SVG）
-    leafletImageEnhanced(map, async (err, canvas) => {
-      exportBtn.innerHTML = originalText;
-      exportBtn.disabled = false;
-      exportBtn.style.background = originalBg;
+    if (typeof polygonArchive !== 'undefined' && Array.isArray(polygonArchive)) {
+        polygonArchive.forEach((poly, idx) => {
+            if (poly && archiveVisibleState[idx] !== false && map.hasLayer(poly)) {
+                all.push(poly);
+            }
+        });
+    }
 
-      if (err) {
-        console.error('导出失败:', err);
-        alert('导出失败：' + (err.message || '未知错误'));
-        return;
-      }
+    if (typeof manualNotams !== 'undefined' && Array.isArray(manualNotams)) {
+        manualNotams.forEach(item => {
+            if (item && item.polygon && manualVisibleState[item.id] !== false && map.hasLayer(item.polygon)) {
+                all.push(item.polygon);
+            }
+        });
+    }
 
-      // 如果是自定义区域，裁剪canvas
-      if (cropBounds) {
-        const scale = quality; // 高DPI缩放
-        const croppedCanvas = document.createElement('canvas');
-        croppedCanvas.width = cropBounds.width * scale;
-        croppedCanvas.height = cropBounds.height * scale;
-        const ctx = croppedCanvas.getContext('2d');
-        
-        // 从原始canvas裁剪
-        ctx.drawImage(
-          canvas,
-          cropBounds.minX * scale, cropBounds.minY * scale,  // 源起点
-          cropBounds.width * scale, cropBounds.height * scale,  // 源大小
-          0, 0,  // 目标起点
-          cropBounds.width * scale, cropBounds.height * scale   // 目标大小
-        );
-        
-        canvas = croppedCanvas; // 替换为裁剪后的canvas
-      }
-
-      // 导出完成后，如果是自定义区域，重置按钮状态
-      if (range === 'custom' && window.resetCustomSelection) {
-        window.resetCustomSelection();
-      }
-
-      // 生成文件名
-      const now = new Date();
-      const dateStr = now.toISOString().split('T')[0].replace(/-/g, '');
-      const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '').substring(0, 6);
-      const fileName = `NOTAM_落区_${dateStr}_${timeStr}.${format}`;
-      const dataURL = canvas.toDataURL(`image/${format}`, format === 'jpeg' ? 0.92 : 1.0);
-
-      if (isPyWebView) {
-        try {
-          const response = await fetch('/save_image', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ default_name: fileName, data_url: dataURL })
-          });
-          const result = await response.json();
-
-          if (result.success) {
-            showNotification(`已保存至：${result.filePath}\n图片已同时复制到剪贴板`, 'success');
-          } else if (result.fallback_download) {
-            triggerBrowserDownload(dataURL, fileName);
-            showNotification('导出成功（已通过浏览器下载）', 'success');
-          } else if (result.message) {
-            showNotification(result.message, 'info');
-          } else {
-            throw new Error(result.error || '保存失败');
-          }
-        } catch (e) {
-          console.error('保存失败:', e);
-          triggerBrowserDownload(dataURL, fileName);
-          showNotification('保存失败，已直接下载', 'warning');
-        }
-      } else {
-        triggerBrowserDownload(dataURL, fileName);
-        showNotification('导出成功！', 'success');
-      }
-    }, {
-      scale: quality, // 使用用户选择的质量
-      quality: format === 'jpeg' ? 0.92 : 1.0,
-      onProgress: function(progress) {
-        exportBtn.style.background = `linear-gradient(to right, #2980b9 ${progress}%, #7eb6db ${progress}%)`;
-        exportBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> 导出中... ${progress}%`;
-      }
-    });
-
-  } catch (error) {
-    console.error('导出过程出错:', error);
-    alert('导出过程中发生错误: ' + error.message);
-    exportBtn.innerHTML = originalText;
-    exportBtn.disabled = false;
-    exportBtn.style.background = originalBg;
-  }
+    return all;
 }
 
-// 绑定导出按钮
-document.getElementById('btnExportImage')?.addEventListener('click', exportMapAsImage);
+async function exportMapAsImage() {
+    const exportBtn = document.getElementById('btnExportImage');
+    if (!exportBtn) return;
+
+    const originalHtml = exportBtn.innerHTML;
+    const setProgress = pct => {
+        exportBtn.innerHTML = `<span class="ticker-spinner"></span><span class="mono-num">正在渲染态势图 ${pct}%</span>`;
+    };
+
+    exportBtn.disabled = true;
+    setProgress(0);
+
+    try {
+        const range = document.getElementById('exportRange')?.value || 'current';
+        const format = document.getElementById('exportFormat')?.value || 'png';
+        const quality = parseInt(document.getElementById('exportQuality')?.value || '2', 10) || 2;
+
+        let cropBounds = null;
+        if (range === 'custom') {
+            const customBounds = window.getCustomBounds ? window.getCustomBounds() : null;
+            const customPixelBounds = window.getCustomPixelBounds ? window.getCustomPixelBounds() : null;
+            if (!customBounds || !customPixelBounds) {
+                showNotification('请先点击「框选区域」在地图上划定导出范围', 'warning');
+                exportBtn.innerHTML = originalHtml;
+                exportBtn.disabled = false;
+                return;
+            }
+            cropBounds = customPixelBounds;
+        } else if (range === 'full') {
+            const visiblePolys = collectAllVisibleDropZones();
+            if (visiblePolys.length > 0) {
+                const fg = L.featureGroup(visiblePolys);
+                map.fitBounds(fg.getBounds(), { padding: [36, 36], animate: false });
+                await new Promise(resolve => setTimeout(resolve, 450));
+            } else {
+                showNotification('当前没有可见落区，将按当前地图视野导出', 'info');
+            }
+        }
+
+        leafletImageEnhanced(
+            map,
+            async (err, renderedCanvas) => {
+                exportBtn.innerHTML = originalHtml;
+                exportBtn.disabled = false;
+
+                if (err || !renderedCanvas) {
+                    console.error('导出态势图异常:', err);
+                    showNotification(`导出失败：${err?.message || '渲染画布异常'}`, 'error');
+                    return;
+                }
+
+                let outCanvas = renderedCanvas;
+                if (cropBounds) {
+                    const cropped = document.createElement('canvas');
+                    cropped.width = Math.max(1, Math.round(cropBounds.width * quality));
+                    cropped.height = Math.max(1, Math.round(cropBounds.height * quality));
+                    const cCtx = cropped.getContext('2d');
+                    cCtx.drawImage(
+                        renderedCanvas,
+                        cropBounds.minX * quality,
+                        cropBounds.minY * quality,
+                        cropBounds.width * quality,
+                        cropBounds.height * quality,
+                        0,
+                        0,
+                        cropped.width,
+                        cropped.height
+                    );
+                    outCanvas = cropped;
+                }
+
+                if (range === 'custom' && window.resetCustomSelection) {
+                    window.resetCustomSelection();
+                }
+
+                const now = new Date();
+                const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
+                const ext = format === 'jpeg' ? 'jpg' : 'png';
+                const fileName = `NOTAMS_${currentBasemapMode.toUpperCase()}_${stamp}.${ext}`;
+                const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+                const dataURL = outCanvas.toDataURL(mime, format === 'jpeg' ? 0.92 : 1.0);
+
+                if (isPyWebView) {
+                    try {
+                        const resp = await fetch('/save_image', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ default_name: fileName, data_url: dataURL }),
+                        });
+                        const res = await resp.json();
+                        if (res.success) {
+                            showNotification(`态势图已保存至 ${res.filePath}`, 'success');
+                        } else if (res.fallback_download) {
+                            triggerBrowserDownload(dataURL, fileName);
+                            showNotification(`已导出高清态势图 ${fileName}`, 'success');
+                        } else {
+                            showNotification(res.message || '已取消保存', 'info');
+                        }
+                    } catch (_saveErr) {
+                        triggerBrowserDownload(dataURL, fileName);
+                        showNotification(`已导出高清态势图 ${fileName}`, 'success');
+                    }
+                } else {
+                    triggerBrowserDownload(dataURL, fileName);
+                    showNotification(`已导出高清态势图 ${fileName} (x${quality})`, 'success');
+                }
+            },
+            {
+                scale: quality,
+                tileFilter: typeof getActiveTileFilter === 'function' ? getActiveTileFilter() : '',
+                bgColor: typeof getActiveExportBg === 'function' ? getActiveExportBg() : '#070d18',
+                onProgress: pct => setProgress(pct),
+            }
+        );
+    } catch (error) {
+        console.error('导出流程错误:', error);
+        showNotification(`导出异常：${error.message}`, 'error');
+        exportBtn.innerHTML = originalHtml;
+        exportBtn.disabled = false;
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btnExportImage')?.addEventListener('click', exportMapAsImage);
+});

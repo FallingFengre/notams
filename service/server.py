@@ -1,15 +1,18 @@
 import base64
+import json
 import logging
+import math
 import os
 import re
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
+from typing import Any, Dict, List, Sequence, Tuple
 
 from PIL import Image
-from flask import Flask, jsonify, render_template, send_from_directory
-from flask import request
+from flask import Flask, jsonify, render_template, request, send_from_directory
+from shapely.geometry import Polygon
 
 # Windows 原生对话框与剪贴板可选导入，macOS/Linux 下自动回退至浏览器下载
 if sys.platform == 'win32':
@@ -27,16 +30,49 @@ else:
 import config
 from service.fetch.FNS_NOTAM_ARCHIVE_SEARCH import FNS_NOTAM_ARCHIVE_SEARCH
 from service.fetch.FNS_NOTAM_SEARCH import FNS_NOTAM_SEARCH
+from service.fetch.MSA_NAV_SEARCH import MSA_NAV_SEARCH, parse_msa_time
+from service.fetch.MSI_NAV_SEARCH import MSI_NAV_SEARCH, parse_time_segment
 from service.fetch.dinsQueryWeb import dinsQueryWeb
-from service.fetch.MSA_NAV_SEARCH import MSA_NAV_SEARCH
-from service.fetch.MSI_NAV_SEARCH import MSI_NAV_SEARCH
+from service.fetch.faa_browser import (
+    CamoufoxKernelMissingError,
+    check_camoufox_status,
+    start_camoufox_setup_async,
+)
+from service.notam import (
+    NotamParser,
+    regex_area,
+    regex_notam_id,
+    regex_single_coord,
+    str_to_point,
+)
+from service.paths import (
+    get_bundle_dir,
+    get_cache_path,
+    get_config_path,
+    get_data_dir,
+    get_icon_path,
+    get_web_dir,
+    is_frozen,
+)
+
+MONTHS_LIST = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+]
+MONTHS_MAP = {m: idx + 1 for idx, m in enumerate(MONTHS_LIST)}
+EARTH_RADIUS_KM = 6371.0088
 
 
-def parse_point(pt):
-    m = re.match(r'([NS])(\d{4,6})([WE])(\d{5,7})', pt)
+def parse_point(pt: str):
+    m = re.match(r'^([NS])(\d{4,6})([WE])(\d{5,7})$', pt.strip())
     if not m:
-        return None
-    ns, lat_s, ew, lon_s = m.group(1), m.group(2), m.group(3), m.group(4)
+        m_rev = re.match(r'^(\d{4,6})([NS])(\d{5,7})([WE])$', pt.strip())
+        if not m_rev:
+            return None
+        lat_s, ns, lon_s, ew = m_rev.group(1), m_rev.group(2), m_rev.group(3), m_rev.group(4)
+    else:
+        ns, lat_s, ew, lon_s = m.group(1), m.group(2), m.group(3), m.group(4)
+
     if len(lat_s) == 6:
         deg, minute, sec = int(lat_s[:2]), int(lat_s[2:4]), int(lat_s[4:6])
     else:
@@ -52,6 +88,47 @@ def parse_point(pt):
     if ew == 'W':
         lon = -lon
     return lat, lon
+
+
+def format_point_ns_ew(lon: float, lat: float) -> str:
+    """Format (lon, lat) into standard [NS]DDMMSS[EW]DDDMMSS string."""
+    norm_lon = ((lon + 180.0) % 360.0) - 180.0
+    if norm_lon == -180.0 and lon > 0:
+        norm_lon = 180.0
+
+    def _dms(val: float) -> Tuple[int, int, int]:
+        total_sec = int(round(abs(val) * 3600))
+        deg, rem = divmod(total_sec, 3600)
+        minute, sec = divmod(rem, 60)
+        return deg, minute, sec
+
+    lat_d, lat_m, lat_s = _dms(lat)
+    lon_d, lon_m, lon_s = _dms(norm_lon)
+    ns = "N" if lat >= 0 else "S"
+    ew = "E" if norm_lon >= 0 else "W"
+    return f"{ns}{lat_d:02d}{lat_m:02d}{lat_s:02d}{ew}{lon_d:03d}{lon_m:02d}{lon_s:02d}"
+
+
+def spherical_polygon_area_km2(latlngs: Sequence[Sequence[float]]) -> float:
+    """Estimate spherical polygon area in km^2 using spherical excess approximation."""
+    if len(latlngs) < 3:
+        return 0.0
+    pts = list(latlngs)
+    if pts[0] != pts[-1]:
+        pts.append(pts[0])
+    total = 0.0
+    for i in range(len(pts) - 1):
+        lat1 = math.radians(pts[i][0])
+        lon1 = math.radians(pts[i][1])
+        lat2 = math.radians(pts[i + 1][0])
+        lon2 = math.radians(pts[i + 1][1])
+        dlon = lon2 - lon1
+        if dlon > math.pi:
+            dlon -= 2.0 * math.pi
+        elif dlon < -math.pi:
+            dlon += 2.0 * math.pi
+        total += dlon * (2.0 + math.sin(lat1) + math.sin(lat2))
+    return round(abs(total) * (EARTH_RADIUS_KM ** 2) / 2.0, 2)
 
 
 def point_in_rect(pt, rect):
@@ -83,17 +160,19 @@ def seg_intersect(a, b, c, d):
     o1, o2, o3, o4 = orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b)
     if o1 * o2 < 0 and o3 * o4 < 0:
         return True
-    if o1 == 0 and on_seg(a, c, b): return True
-    if o2 == 0 and on_seg(a, d, b): return True
-    if o3 == 0 and on_seg(c, a, d): return True
-    if o4 == 0 and on_seg(c, b, d): return True
+    if o1 == 0 and on_seg(a, c, b):
+        return True
+    if o2 == 0 and on_seg(a, d, b):
+        return True
+    if o3 == 0 and on_seg(c, a, d):
+        return True
+    if o4 == 0 and on_seg(c, b, d):
+        return True
     return False
 
 
 def coords_to_polygon(coords_str):
-    """
-    将坐标字符串转换为多边形点列表
-    """
+    """将坐标字符串转换为多边形点列表"""
     pts = []
     for part in coords_str.split('-'):
         p = parse_point(part.strip())
@@ -103,9 +182,7 @@ def coords_to_polygon(coords_str):
 
 
 def polygon_area(poly):
-    """
-    计算多边形面积（使用Shoelace公式）
-    """
+    """计算多边形面积（使用Shoelace公式）"""
     if len(poly) < 3:
         return 0
     n = len(poly)
@@ -118,24 +195,17 @@ def polygon_area(poly):
 
 
 def polygons_overlap_ratio(poly1, poly2):
-    """
-    估算两个多边形的重叠比例
-    使用采样点方法：检查一个多边形的点在另一个多边形内的比例
-    返回: (poly1内点在poly2中的比例, poly2内点在poly1中的比例)
-    """
+    """估算两个多边形的重叠比例。"""
     if len(poly1) < 3 or len(poly2) < 3:
         return 0, 0
-    
-    # 方法1: 检查顶点互相包含
+
     poly1_in_poly2 = sum(1 for p in poly1 if point_in_poly(p[0], p[1], poly2))
     poly2_in_poly1 = sum(1 for p in poly2 if point_in_poly(p[0], p[1], poly1))
-    
+
     ratio1 = poly1_in_poly2 / len(poly1) if poly1 else 0
     ratio2 = poly2_in_poly1 / len(poly2) if poly2 else 0
-    
-    # 如果顶点没有互相包含，检查边是否相交
+
     if ratio1 == 0 and ratio2 == 0:
-        # 检查边相交
         has_intersection = False
         for i in range(len(poly1)):
             a = poly1[i]
@@ -148,93 +218,101 @@ def polygons_overlap_ratio(poly1, poly2):
                     break
             if has_intersection:
                 break
-        
+
         if has_intersection:
-            # 边相交，估算为部分重叠
             return 0.3, 0.3
-    
+
     return ratio1, ratio2
 
 
+def _parse_utc_stamp(stamp_str: str) -> float | None:
+    """Locale-independent parser for 'DD MON HH:MM YYYY' -> UTC timestamp."""
+    m = re.match(r'^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})$', stamp_str.strip())
+    if not m:
+        return None
+    day_s, mon_s, hh_s, mm_s, year_s = m.groups()
+    month = MONTHS_MAP.get(mon_s.upper())
+    if not month:
+        return None
+    try:
+        dt = datetime(int(year_s), month, int(day_s), int(hh_s), int(mm_s), tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
 def parse_time_range(t):
-    """
-    解析时间字符串，返回所有时间段的起止时间戳列表
-    """
+    """解析时间字符串，返回所有时间段的起止时间戳列表"""
+    if not t:
+        return []
     try:
         time_segments = t.split(';')
         ranges = []
-        
+
         for segment in time_segments:
             segment = segment.strip()
             if not segment:
                 continue
             parts = segment.split(" UNTIL ")
             if len(parts) == 2:
-                start = datetime.strptime(parts[0], "%d %b %H:%M %Y").timestamp()
-                end = datetime.strptime(parts[1], "%d %b %H:%M %Y").timestamp()
-                ranges.append((start, end))
-        
+                start = _parse_utc_stamp(parts[0])
+                end = _parse_utc_stamp(parts[1])
+                if start is not None and end is not None:
+                    ranges.append((start, end))
+
         return ranges
-    except:
+    except Exception:
         return []
 
 
 def time_overlap_ratio(time1, time2):
     ranges1 = parse_time_range(time1)
     ranges2 = parse_time_range(time2)
-    
+
     if not ranges1 or not ranges2:
         return 0, 0
-    
-    # 计算每个时间串的总时长
+
     duration1 = sum(e - s for s, e in ranges1)
     duration2 = sum(e - s for s, e in ranges2)
-    
+
     if duration1 <= 0 or duration2 <= 0:
         return 0, 0
-    
-    # 计算重叠时长
+
     total_overlap = 0
     for s1, e1 in ranges1:
         for s2, e2 in ranges2:
             overlap = max(0, min(e1, e2) - max(s1, s2))
             total_overlap += overlap
-    
+
     ratio1 = min(1.0, total_overlap / duration1)
     ratio2 = min(1.0, total_overlap / duration2)
-    
+
     return ratio1, ratio2
 
 
 def should_deduplicate(existing_entry, new_entry, coord_threshold=0.8, time_threshold=0.6):
     exist_coords, exist_time, exist_source, exist_code = existing_entry
     new_coords, new_time, new_source, new_code = new_entry
-    
-    # CODE完全相同，直接去重
+
     if exist_code == new_code:
         return True
-    
-    # 解析坐标为多边形
+
     poly1 = coords_to_polygon(exist_coords)
     poly2 = coords_to_polygon(new_coords)
-    
+
     if not poly1 or not poly2:
         return False
-    
-    # 计算坐标重叠
+
     coord_ratio1, coord_ratio2 = polygons_overlap_ratio(poly1, poly2)
-    
-    # 如果坐标重叠不够，不去重
+
     if coord_ratio1 < coord_threshold and coord_ratio2 < coord_threshold:
         return False
-    
-    # 计算时间重叠
+
     time_ratio1, time_ratio2 = time_overlap_ratio(exist_time, new_time)
-    
-    # 如果时间重叠也达标，则去重
+
     if time_ratio1 >= time_threshold or time_ratio2 >= time_threshold:
         return True
-    
+
     return False
 
 
@@ -242,42 +320,22 @@ def classify_data(data):
     codes = data.get("CODE", [])
     times = data.get("TIME", [])
 
-    # 解析时间区间（支持多段时间窗口，用分号分隔）
     def parse_time(t):
-        try:
-            # 分割多段时间窗口
-            time_segments = t.split(';')
-            all_starts = []
-            all_ends = []
-            
-            for segment in time_segments:
-                segment = segment.strip()
-                if not segment:
-                    continue
-                parts = segment.split(" UNTIL ")
-                if len(parts) == 2:
-                    start = datetime.strptime(parts[0], "%d %b %H:%M %Y").timestamp()
-                    end = datetime.strptime(parts[1], "%d %b %H:%M %Y").timestamp()
-                    all_starts.append(start)
-                    all_ends.append(end)
-            
-            if all_starts and all_ends:
-                # 返回整体范围的最早开始和最晚结束
-                return min(all_starts), max(all_ends)
-            return None, None
-        except:
-            return None, None
+        ranges = parse_time_range(t)
+        if ranges:
+            return min(s for s, _ in ranges), max(e for _, e in ranges)
+        return None, None
 
     items = []  # (idx, start_ts, end_ts)
     for i, t in enumerate(times):
         s, e = parse_time(t)
-        if s and e:
+        if s is not None and e is not None:
             items.append((i, s, e))
 
     if not items:
-        return {}
+        # Fallback: put each code in its own singleton cluster if time unparseable
+        return {f"c{idx + 1}": [code] for idx, code in enumerate(codes)}
 
-    # 并查集
     parent = {}
 
     def find(x):
@@ -291,7 +349,6 @@ def classify_data(data):
         if pa != pb:
             parent[pb] = pa
 
-    # 判断重叠并归类
     for i in range(len(items)):
         idx1, s1, e1 = items[i]
         d1 = e1 - s1
@@ -311,7 +368,6 @@ def classify_data(data):
             r1 = overlap / d1
             r2 = overlap / d2
 
-            # 根据窗口长度调整阈值
             max_duration = max(d1, d2)
             if max_duration <= 10800:
                 if abs(s2 - s1) > 15 * 60:
@@ -325,15 +381,24 @@ def classify_data(data):
             if min_threshold <= r1 <= max_threshold and min_threshold <= r2 <= max_threshold:
                 union(idx1, idx2)
 
-    # 输出分组
     groups = {}
+    parsed_indices = set()
     for idx, _, _ in items:
+        parsed_indices.add(idx)
         root = find(idx)
         groups.setdefault(root, []).append(idx)
 
     classify = {}
-    for n, (_, members) in enumerate(groups.items(), 1):
-        classify[f"c{n}"] = [codes[m] for m in members]
+    cluster_no = 1
+    for _, members in groups.items():
+        classify[f"c{cluster_no}"] = [codes[m] for m in members]
+        cluster_no += 1
+
+    # Ensure codes without parseable times still get singleton clusters
+    for idx, code in enumerate(codes):
+        if idx not in parsed_indices:
+            classify[f"c{cluster_no}"] = [code]
+            cluster_no += 1
 
     return classify
 
@@ -344,7 +409,8 @@ altitude_regex = re.compile(r'Q\) [A-Z]+?/[A-Z]+?/[IVK\s]*?/[NBOMK\s]*?/[AEWK\s]
 def extract_altitude(raw_message_lst):
     ans = []
     for message in raw_message_lst:
-        match = altitude_regex.search(message)
+        msg = message or ''
+        match = altitude_regex.search(msg)
         if match:
             altitudes = match.group(1).split('/')
             lower, upper = int(altitudes[0]), int(altitudes[1])  # 100 feet
@@ -352,14 +418,322 @@ def extract_altitude(raw_message_lst):
             if upper == 999:
                 upper_str = 'INF'
             ans.append(f"{lower_str} ~ {upper_str} 米")
+        elif re.search(r'SFC\s*[-~]\s*UNL', msg, re.IGNORECASE):
+            ans.append("0 ~ INF 米")
         else:
             ans.append('0')
     return ans
 
 
+def _format_dt_utc(dt: datetime) -> str:
+    if dt.year >= 2099:
+        return "31 DEC 23:59 2099"
+    return f"{dt.day:02d} {MONTHS_LIST[dt.month - 1]} {dt.hour:02d}:{dt.minute:02d} {dt.year}"
+
+
+def _normalize_and_repair_lonlat_ring(
+    raw_points: Sequence[Tuple[float, float]],
+) -> Dict[str, Any] | None:
+    """Unwrap antimeridian-crossing longitudes, deduplicate vertices, and repair self-intersection."""
+    cleaned: List[Tuple[float, float]] = []
+    for lon, lat in raw_points:
+        if math.isnan(lon) or math.isnan(lat):
+            continue
+        if not (-90.0 <= lat <= 90.0 and -360.0 <= lon <= 360.0):
+            continue
+        norm_lon = ((lon + 180.0) % 360.0) - 180.0
+        if norm_lon == -180.0 and lon > 0:
+            norm_lon = 180.0
+        cleaned.append((norm_lon, lat))
+
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1]:
+        cleaned = cleaned[:-1]
+
+    # Remove consecutive identical vertices while preserving order
+    deduped: List[Tuple[float, float]] = []
+    for pt in cleaned:
+        if not deduped or (abs(deduped[-1][0] - pt[0]) > 1e-7 or abs(deduped[-1][1] - pt[1]) > 1e-7):
+            deduped.append(pt)
+    if len(deduped) >= 2 and abs(deduped[0][0] - deduped[-1][0]) <= 1e-7 and abs(deduped[0][1] - deduped[-1][1]) <= 1e-7:
+        deduped.pop()
+
+    unique_set = {(round(lon, 6), round(lat, 6)) for lon, lat in deduped}
+    if len(unique_set) < 3:
+        return None
+
+    # Antimeridian crossing detection: check if [0, 360) longitude domain has smaller span
+    lons = [p[0] for p in deduped]
+    span_std = max(lons) - min(lons)
+    shifted_lons = [lon + 360.0 if lon < 0 else lon for lon in lons]
+    span_shifted = max(shifted_lons) - min(shifted_lons)
+
+    antimeridian_wrapped = False
+    if span_std > 180.0 and span_shifted < span_std:
+        antimeridian_wrapped = True
+        working = [(lon + 360.0 if lon < 0 else lon, lat) for lon, lat in deduped]
+    else:
+        working = list(deduped)
+
+    repaired = False
+    closed = working + [working[0]]
+    try:
+        poly = Polygon(closed)
+        if not poly.is_valid or poly.area == 0:
+            repaired = True
+            unique_pts = list(dict.fromkeys(working))
+            cx = sum(p[0] for p in unique_pts) / len(unique_pts)
+            cy = sum(p[1] for p in unique_pts) / len(unique_pts)
+            working = sorted(unique_pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+    except Exception:
+        pass
+
+    if len(working) < 3:
+        return None
+
+    latlngs = [[round(lat, 6), round(lon, 6)] for lon, lat in working]
+    coord_tokens = [format_point_ns_ew(lon, lat) for lon, lat in working]
+    area_km2 = spherical_polygon_area_km2(latlngs)
+
+    return {
+        "latlngs": latlngs,
+        "coordinates": "-".join(coord_tokens),
+        "vertex_count": len(working),
+        "area_km2": area_km2,
+        "antimeridian_wrapped": antimeridian_wrapped,
+        "repaired": repaired,
+    }
+
+
+def _extract_fallback_coord_groups(raw_text: str) -> Tuple[List[List[Tuple[float, float]]], str]:
+    """Extract multi-area coordinate groups from MSA, MSI, DMS, or summary NOTAM formats."""
+    cleaned = re.sub(r'\{[^}]+\}|%[^%]+%', ' ', raw_text)
+
+    # 1. Try MSA / MSI degree-decimal-minute formats: DD-MM.mmN[/ ]DDD-MM.mmE
+    ddm_pattern = re.compile(
+        r'(\d{1,2})-(\d{1,2})\.(\d{1,3})\s*([NS])[\s/,;、\-]*(\d{1,3})-(\d{1,2})\.(\d{1,3})\s*([EW])',
+        re.IGNORECASE,
+    )
+    ddm_matches = list(ddm_pattern.finditer(cleaned))
+    if len(ddm_matches) >= 3:
+        groups: List[List[Tuple[float, float]]] = []
+        current: List[Tuple[float, float]] = []
+        prev_end = None
+        for m in ddm_matches:
+            if prev_end is not None and (m.start() - prev_end) > 45:
+                if len(current) >= 3:
+                    groups.append(current)
+                current = []
+            prev_end = m.end()
+            lat_d, lat_m, lat_dec, ns, lon_d, lon_m, lon_dec, ew = m.groups()
+            lat_min_val = int(lat_m) + float(f"0.{lat_dec}")
+            lon_min_val = int(lon_m) + float(f"0.{lon_dec}")
+            lat = (int(lat_d) + lat_min_val / 60.0) * (1 if ns.upper() == 'N' else -1)
+            lon = (int(lon_d) + lon_min_val / 60.0) * (1 if ew.upper() == 'E' else -1)
+            current.append((lon, lat))
+        if len(current) >= 3:
+            groups.append(current)
+        if groups:
+            src_type = "MSA_NAV" if re.search(r'[\u4e00-\u9fff]|航警', cleaned) else "MSI_NAV"
+            return groups, src_type
+
+    # 2. Try DMS symbol format: 19°14′25″N 112°28′12″E
+    dms_sym_pattern = re.compile(
+        r'(\d{1,2})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*[″"秒]?\s*([NS])'
+        r'[\s/,;、\-]*'
+        r'(\d{1,3})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*[″"秒]?\s*([EW])',
+        re.IGNORECASE,
+    )
+    dms_matches = list(dms_sym_pattern.finditer(cleaned))
+    if len(dms_matches) >= 3:
+        pts: List[Tuple[float, float]] = []
+        for m in dms_matches:
+            lat_d, lat_m, lat_s, ns, lon_d, lon_m, lon_s, ew = m.groups()
+            lat = (int(lat_d) + int(lat_m) / 60.0 + float(lat_s or 0) / 3600.0) * (1 if ns.upper() == 'N' else -1)
+            lon = (int(lon_d) + int(lon_m) / 60.0 + float(lon_s or 0) / 3600.0) * (1 if ew.upper() == 'E' else -1)
+            pts.append((lon, lat))
+        return [pts], "MSA_NAV"
+
+    # 3. Try ICAO / summary NOTAM coordinate sequences via service.notam regexes
+    icao_groups: List[List[Tuple[float, float]]] = []
+    for area_match in regex_area.finditer(cleaned.upper()):
+        area_str = area_match.group(0)
+        coords: List[Tuple[float, float]] = []
+        for coord_match in regex_single_coord.finditer(area_str):
+            coord_str = coord_match.group(0).replace("\n", "")
+            lon, lat = str_to_point(coord_str)
+            if not math.isnan(lon) and not math.isnan(lat):
+                coords.append((lon, lat))
+        if len(coords) >= 3:
+            icao_groups.append(coords)
+    if icao_groups:
+        has_notam_clue = bool(regex_notam_id.search(cleaned.upper()) or "TEMPORARY" in cleaned.upper() or "UNTIL" in cleaned.upper())
+        return icao_groups, ("ICAO_NOTAM" if has_notam_clue else "CUSTOM_COORDS")
+
+    # 4. Compact continuous coordinate fallback (e.g. N392852E0955438-N385637E0955854...)
+    compact = re.sub(r'\s+', '', cleaned.upper())
+    compact_tokens = re.findall(
+        r'(?:[NS]\d{4,6}[EW]\d{5,7}|\d{4,6}[NS]\d{5,7}[EW])',
+        compact,
+    )
+    if len(compact_tokens) >= 3:
+        pts = []
+        for tok in compact_tokens:
+            parsed = parse_point(tok)
+            if parsed:
+                pts.append((parsed[1], parsed[0]))
+        if len(pts) >= 3:
+            return [pts], "CUSTOM_COORDS"
+
+    return [], "CUSTOM_COORDS"
+
+
+def parse_manual_notam(raw_text: str) -> Dict[str, Any]:
+    """Parse manual ICAO NOTAM, summary NOTAM, MSA/MSI warning, or raw coordinates."""
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("请输入航警或坐标内容")
+
+    parser_used = "NotamParser"
+    source_type = "ICAO_NOTAM"
+    base_code = ""
+    fir = ""
+    time_str = ""
+    schedule = ""
+    altitude = ""
+    raw_areas: List[List[Tuple[float, float]]] = []
+
+    # 1. Prefer service/notam.py NotamParser
+    icao_parser = NotamParser(text)
+    icao_parser.parse()
+
+    if icao_parser.areas:
+        raw_areas = [area for area in icao_parser.areas if len(area) >= 3]
+    elif icao_parser.sized_areas:
+        raw_areas = list(icao_parser.sized_areas)
+
+    if icao_parser.notam_id and (
+        regex_notam_id.fullmatch(icao_parser.notam_id.strip())
+        or (icao_parser.notam_type in ("N", "R", "C") and len(icao_parser.notam_id.strip()) <= 24)
+    ):
+        base_code = icao_parser.notam_id.strip()
+    if icao_parser.fir:
+        fir = icao_parser.fir
+    elif icao_parser.location:
+        fir = icao_parser.location[0]
+
+    if icao_parser.start_time and icao_parser.end_time:
+        time_str = f"{_format_dt_utc(icao_parser.start_time)} UNTIL {_format_dt_utc(icao_parser.end_time)}"
+    if icao_parser.schedule:
+        schedule = icao_parser.schedule
+
+    if icao_parser.lower_limit_meter is not None and icao_parser.upper_limit_meter is not None:
+        lo_s = str(int(round(icao_parser.lower_limit_meter)))
+        hi_s = "INF" if math.isinf(icao_parser.upper_limit_meter) else str(int(round(icao_parser.upper_limit_meter)))
+        altitude = f"{lo_s} ~ {hi_s} 米"
+    elif icao_parser.lower_limit_str or icao_parser.upper_limit_str:
+        altitude = f"{icao_parser.lower_limit_str or 'SFC'} ~ {icao_parser.upper_limit_str or 'UNL'}"
+
+    # 2. Fallback multi-format coordinate & metadata extraction if NotamParser yielded no valid areas
+    normalized_areas: List[Dict[str, Any]] = []
+    for area in raw_areas:
+        norm = _normalize_and_repair_lonlat_ring(area)
+        if norm:
+            normalized_areas.append(norm)
+
+    if not normalized_areas:
+        parser_used = "FallbackMultiFormat"
+        fallback_groups, detected_source = _extract_fallback_coord_groups(text)
+        source_type = detected_source
+        for grp in fallback_groups:
+            norm = _normalize_and_repair_lonlat_ring(grp)
+            if norm:
+                normalized_areas.append(norm)
+
+    if not normalized_areas:
+        raise ValueError("未能从输入内容中提取出有效的多边形坐标（至少需要 3 个不共点顶点）")
+
+    # Fill missing metadata from raw text patterns
+    if not base_code:
+        id_match = regex_notam_id.search(text.upper())
+        msa_match = re.search(r'([沪浙苏鲁粤闽琼桂辽冀津京深港澳台渤黄东南]{1,2}航警\d+(?:/\d+)?)', text)
+        msi_match = re.search(r'((?:HYDROLANT|HYDROPAC|HYDROARC|NAVAREA\s+[IVX]+)\s+\d+/\d+)', text, re.IGNORECASE)
+        if id_match:
+            base_code = id_match.group(0)
+        elif msa_match:
+            base_code = msa_match.group(1)
+            source_type = "MSA_NAV"
+        elif msi_match:
+            base_code = msi_match.group(1).upper()
+            source_type = "MSI_NAV"
+        else:
+            base_code = "CUSTOM"
+
+    if not fir:
+        fir_m = re.search(r'\b(ZBPE|ZGZU|ZHWH|ZJSA|ZLHW|ZPKM|ZSHA|ZWUQ|ZYSH|VHHK|VVTS|RPHI|RJJJ|KZAK|VCCF|WIIF|YMMM)\b', text.upper())
+        if fir_m:
+            fir = fir_m.group(1)
+
+    if not time_str:
+        until_m = re.search(
+            r'(\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4}\s+UNTIL\s+\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4})',
+            text.upper(),
+        )
+        if until_m:
+            time_str = until_m.group(1)
+        else:
+            msa_t = parse_msa_time(text, datetime.now().strftime("%Y-%m-%d"))
+            if msa_t:
+                time_str = msa_t
+            else:
+                msi_windows = parse_time_segment(text, datetime.now().year)
+                if msi_windows:
+                    time_str = ";".join(msi_windows)
+
+    if not altitude:
+        extracted_alt = extract_altitude([text])[0]
+        if extracted_alt and extracted_alt != '0':
+            altitude = extracted_alt
+        elif source_type in ("MSA_NAV", "MSI_NAV"):
+            altitude = "海面 SFC"
+        else:
+            altitude = "0 ~ INF 米"
+
+    items: List[Dict[str, Any]] = []
+    multi = len(normalized_areas) > 1
+    for idx, area_info in enumerate(normalized_areas, start=1):
+        area_code = f"{base_code}_AREA{idx}" if multi else base_code
+        items.append({
+            "code": area_code,
+            "base_code": base_code,
+            "fir": fir,
+            "time": time_str,
+            "schedule": schedule,
+            "altitude": altitude,
+            "coordinates": area_info["coordinates"],
+            "latlngs": area_info["latlngs"],
+            "vertex_count": area_info["vertex_count"],
+            "area_km2": area_info["area_km2"],
+            "antimeridian_wrapped": area_info["antimeridian_wrapped"],
+            "repaired": area_info["repaired"],
+            "source_type": source_type,
+        })
+
+    return {
+        "success": True,
+        "parser": parser_used,
+        "base_code": base_code,
+        "fir": fir,
+        "time": time_str,
+        "schedule": schedule,
+        "altitude": altitude,
+        "source_type": source_type,
+        "count": len(items),
+        "items": items,
+    }
+
+
 app = Flask(__name__)
-base_dir = os.path.dirname(os.path.abspath(__file__))
-web_path = os.path.abspath(os.path.join(base_dir, '..', 'web'))
+web_path = str(get_web_dir())
 app.template_folder = os.path.join(web_path, 'templates')
 app.static_folder = os.path.join(web_path, 'static')
 
@@ -370,11 +744,16 @@ class LogCapture:
         self.max_logs = 1000
 
     def add_log(self, message, level='INFO'):
+        msg_str = str(message)
+        if '[错误]' in msg_str or 'ERROR' in msg_str.upper() or 'Traceback' in msg_str:
+            level = 'ERROR'
+        elif '[警告]' in msg_str or 'WARN' in msg_str.upper():
+            level = 'WARNING'
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         self.logs.append({
             'timestamp': timestamp,
             'level': level,
-            'message': str(message)
+            'message': msg_str
         })
         if len(self.logs) > self.max_logs:
             self.logs.pop(0)
@@ -385,19 +764,23 @@ class LogCapture:
 
 log_capture = LogCapture()
 
+_NOISY_ENDPOINTS = ('GET /logs', 'POST /logs/clear', 'GET /api/runtime_status')
+
 
 class PrintCapture:
-    def __init__(self, original_stdout):
-        self.original_stdout = original_stdout
+    def __init__(self, original_stream):
+        self.original_stream = original_stream
 
     def write(self, message):
-        if message.strip():
-            if 'GET /logs' not in message and 'POST /logs/clear' not in message:
+        if message and message.strip():
+            if not any(ep in message for ep in _NOISY_ENDPOINTS):
                 log_capture.add_log(message.strip())
-        self.original_stdout.write(message)
+        if self.original_stream:
+            self.original_stream.write(message)
 
     def flush(self):
-        self.original_stdout.flush()
+        if self.original_stream:
+            self.original_stream.flush()
 
 
 original_stdout = sys.stdout
@@ -412,8 +795,7 @@ log.setLevel(logging.INFO)
 class FlaskLogHandler(logging.Handler):
     def emit(self, record):
         message = self.format(record)
-        # 过滤掉/logs相关的请求日志
-        if 'GET /logs' not in message and 'POST /logs/clear' not in message:
+        if not any(ep in message for ep in _NOISY_ENDPOINTS):
             log_capture.add_log(message)
 
 
@@ -441,6 +823,14 @@ def clear_logs():
     return jsonify({'status': 'ok'})
 
 
+@app.route('/favicon.ico')
+def favicon():
+    icon = get_icon_path()
+    if icon.exists():
+        return send_from_directory(str(icon.parent), icon.name, mimetype='image/vnd.microsoft.icon')
+    return ('', 204)
+
+
 @app.route('/statics/<path:filename>')
 def load_stat(filename):
     return send_from_directory(app.static_folder, filename)
@@ -463,10 +853,62 @@ def get_config():
     })
 
 
+@app.route('/api/runtime_status')
+def api_runtime_status():
+    """返回运行环境模式、配置/缓存落盘路径及 Camoufox 浏览器内核就绪状态。"""
+    cache_file = get_cache_path('notam_results.json')
+    cache_exists = cache_file.exists()
+    cache_ts = None
+    if cache_exists:
+        try:
+            with open(cache_file, 'r', encoding='utf-8') as f:
+                cache_ts = json.load(f).get('timestamp')
+        except Exception:
+            cache_ts = None
+
+    return jsonify({
+        'mode': 'frozen' if is_frozen() else 'source',
+        'platform': sys.platform,
+        'browser_mode': bool(config.BROWSER_MODE),
+        'bundle_dir': str(get_bundle_dir()),
+        'data_dir': str(get_data_dir()),
+        'config_path': str(get_config_path()),
+        'cache_path': str(cache_file),
+        'cache_exists': cache_exists,
+        'cache_timestamp': cache_ts,
+        'camoufox': check_camoufox_status(),
+    })
+
+
+@app.route('/api/setup_browser', methods=['POST'])
+def api_setup_browser():
+    """在后台线程通过 Camoufox Python API 自动下载初始化浏览器内核（免外部 python 命令）。"""
+    payload = request.get_json(silent=True) or {}
+    force = bool(payload.get('force', False))
+    res = start_camoufox_setup_async(force=force)
+    http_code = 200 if res.get('status') == 'ready' else 202
+    return jsonify(res), http_code
+
+
+@app.route('/api/parse_manual', methods=['POST'])
+def api_parse_manual():
+    """解析手动粘贴的 ICAO NOTAM / 海事航行警告 / 多格式坐标文本。"""
+    payload = request.get_json(silent=True) or {}
+    raw_text = payload.get('raw') or payload.get('text') or ''
+    try:
+        parsed = parse_manual_notam(raw_text)
+        return jsonify(parsed)
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc), 'items': []}), 400
+    except Exception as exc:
+        traceback.print_exc()
+        return jsonify({'success': False, 'error': f'解析异常: {exc}', 'items': []}), 500
+
+
 @app.route('/fetch_archive', methods=['POST'])
 def fetch_archive():
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         date = data.get('date')
         region = data.get('region')
 
@@ -480,41 +922,48 @@ def fetch_archive():
             mode = 1
             icao = region
 
-        print(f"开始检索历史航警: 日期={date}, 区域={region}, mode={mode}")
+        print(f"[进度] 开始检索历史航警: 日期={date}, 区域={region}, mode={mode}")
 
         archive_data = FNS_NOTAM_ARCHIVE_SEARCH(icao, date, mode)
-        print(archive_data)
-        dataDict = {
+        raw_messages = archive_data.get("RAWMESSAGE", [])
+        data_dict = {
             "CODE": archive_data.get("CODE", []),
             "COORDINATES": archive_data.get("COORDINATES", []),
             "TIME": archive_data.get("TIME", []),
             "PLATID": archive_data.get("TRANSID", []),
-            "RAWMESSAGE": archive_data.get("RAWMESSAGE", []),
+            "ALTITUDE": extract_altitude(raw_messages),
+            "RAWMESSAGE": raw_messages,
+            "SOURCE": archive_data.get("SOURCE", ["FNS_NOTAM"] * len(archive_data.get("CODE", []))),
             "CLASSIFY": {},
             "NUM": len(archive_data.get("CODE", [])),
         }
 
-        dataDict["CLASSIFY"] = classify_data(dataDict)
-        print(dataDict)
+        data_dict["CLASSIFY"] = classify_data(data_dict)
+        print(f"[进度] 历史航警检索完成: 获取 {data_dict['NUM']} 条航警")
+        return jsonify(data_dict)
 
-        print(f"历史航警检索完成: 获取 {dataDict['NUM']} 条航警")
-        return jsonify(dataDict)
-
+    except CamoufoxKernelMissingError as exc:
+        print(str(exc))
+        return jsonify({
+            "error": "未检测到 Camoufox 浏览器内核，请先点击「一键下载内核」完成初始化。",
+            "kernel_missing": True,
+        }), 503
     except Exception as e:
-        print(f"历史航警检索错误: {e}")
+        print(f"[错误] 历史航警检索错误: {e}")
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
 
 @app.route('/fetch')
 def fetch():
+    force_refresh = request.args.get('force', '0') in ('1', 'true', 'yes')
     try:
         current_config = config.load_config()
         current_icao_codes = current_config.get('ICAO', 'codes', fallback=config.ICAO_CODES)
-    except Exception as e:
+    except Exception:
         current_icao_codes = config.ICAO_CODES
 
-    dataDict = {
+    data_dict: Dict[str, Any] = {
         "CODE": [],
         "COORDINATES": [],
         "TIME": [],
@@ -524,12 +973,10 @@ def fetch():
         "SOURCE": [],
         "CLASSIFY": {},
         "NUM": 0,
+        "FROM_CACHE": False,
+        "KERNEL_MISSING": False,
     }
     source_num = 0
-    
-    # 用于去重：存储已添加的条目信息
-    # 去重优先级: FNS > MSA > MSI > DINS
-    # 格式: [(coords_str, time_str, source, code), ...]
     added_entries = []
 
     if config.FETCH_DINS:
@@ -541,28 +988,39 @@ def fetch():
                 time_str = dins_data["TIME"][i]
                 source = dins_data.get("SOURCE", ["DINS"] * len(dins_data["CODE"]))[i] if "SOURCE" in dins_data else "DINS"
                 new_entry = (coords, time_str, source, code)
-                
-                # 检查是否与已有条目重复
+
                 is_duplicate = False
                 for existing in added_entries:
                     if should_deduplicate(existing, new_entry):
                         is_duplicate = True
                         print(f"[去重] {code} 被 {existing[3]} 覆盖")
                         break
-                
+
                 if not is_duplicate:
-                    dataDict["CODE"].append(code)
-                    dataDict["COORDINATES"].append(coords)
-                    dataDict["TIME"].append(time_str)
-                    dataDict["PLATID"].append(dins_data["TRANSID"][i])
-                    dataDict["RAWMESSAGE"].append(dins_data["RAWMESSAGE"][i])
-                    dataDict["SOURCE"].append(source)
+                    data_dict["CODE"].append(code)
+                    data_dict["COORDINATES"].append(coords)
+                    data_dict["TIME"].append(time_str)
+                    data_dict["PLATID"].append(dins_data.get("TRANSID", [""] * len(dins_data["CODE"]))[i])
+                    data_dict["RAWMESSAGE"].append(dins_data.get("RAWMESSAGE", [""] * len(dins_data["CODE"]))[i])
+                    data_dict["SOURCE"].append(source)
                     added_entries.append(new_entry)
             print(f"爬取来源{source_num}: dinsQueryWeb, 获取 {len(dins_data['CODE'])} 条航警")
 
     if config.FETCH_FNS:
-        FNS_data = FNS_NOTAM_SEARCH()
-        if FNS_data.get("CODE"):
+        try:
+            fns_data = FNS_NOTAM_SEARCH(force_refresh=force_refresh)
+            data_dict["FROM_CACHE"] = bool(fns_data.get("FROM_CACHE", False))
+            data_dict["KERNEL_MISSING"] = bool(fns_data.get("KERNEL_MISSING", False))
+        except CamoufoxKernelMissingError as exc:
+            print(str(exc))
+            fns_data = {"CODE": []}
+            data_dict["KERNEL_MISSING"] = True
+        except Exception as exc:
+            print(f"[错误] FNS 航警获取失败: {exc}")
+            traceback.print_exc()
+            fns_data = {"CODE": []}
+
+        if fns_data.get("CODE"):
             source_num += 1
             fns_code = []
             fns_coord = []
@@ -571,8 +1029,13 @@ def fetch():
             fns_raw = []
             fns_source = []
 
-            for idx, (code, coords_str, t, id, raw) in enumerate(zip(FNS_data['CODE'], FNS_data['COORDINATES'], FNS_data['TIME'],
-                                                    FNS_data['TRANSID'], FNS_data['RAWMESSAGE'])):
+            for idx, (code, coords_str, t, tid, raw) in enumerate(zip(
+                fns_data['CODE'],
+                fns_data['COORDINATES'],
+                fns_data['TIME'],
+                fns_data['TRANSID'],
+                fns_data['RAWMESSAGE'],
+            )):
                 pts = []
                 for part in coords_str.split('-'):
                     p = parse_point(part.strip())
@@ -580,17 +1043,18 @@ def fetch():
                         pts.append(p)
                 excluded = False
                 for rect in config.EXCLUDE_RECTS:
-                    # 1检查落区顶点是否在矩形内
                     if any(point_in_rect(p, rect) for p in pts):
-                        excluded = True  # True
+                        excluded = True
                         break
-                    # 2检查矩形顶点是否在落区内
-                    corners = [(rect['lat_min'], rect['lon_min']), (rect['lat_min'], rect['lon_max']),
-                               (rect['lat_max'], rect['lon_min']), (rect['lat_max'], rect['lon_max'])]
-                    if any(point_in_poly(c[0], c[1], pts) for c in corners):
-                        excluded = True  # True
+                    corners = [
+                        (rect['lat_min'], rect['lon_min']),
+                        (rect['lat_min'], rect['lon_max']),
+                        (rect['lat_max'], rect['lon_min']),
+                        (rect['lat_max'], rect['lon_max']),
+                    ]
+                    if pts and any(point_in_poly(c[0], c[1], pts) for c in corners):
+                        excluded = True
                         break
-                    # 3检查边是否相交
                     rect_edges = [
                         ((rect['lat_min'], rect['lon_min']), (rect['lat_min'], rect['lon_max'])),
                         ((rect['lat_min'], rect['lon_max']), (rect['lat_max'], rect['lon_max'])),
@@ -603,7 +1067,7 @@ def fetch():
                         b = pts[(i + 1) % len(pts)]
                         for edge in rect_edges:
                             if seg_intersect(a, b, edge[0], edge[1]):
-                                excluded = False  # True
+                                excluded = False
                                 found_intersect = True
                                 break
                         if found_intersect:
@@ -615,9 +1079,9 @@ def fetch():
                     fns_code.append(code)
                     fns_coord.append(coords_str)
                     fns_time.append(t)
-                    fns_id.append(id)
+                    fns_id.append(tid)
                     fns_raw.append(raw)
-                    src = FNS_data.get("SOURCE", ["FNS_NOTAM"] * len(FNS_data["CODE"]))[idx] if "SOURCE" in FNS_data else "FNS_NOTAM"
+                    src = fns_data.get("SOURCE", ["FNS_NOTAM"] * len(fns_data["CODE"]))[idx] if "SOURCE" in fns_data else "FNS_NOTAM"
                     fns_source.append(src)
 
             if fns_code:
@@ -626,24 +1090,23 @@ def fetch():
                     time_str = fns_time[i]
                     source = fns_source[i]
                     new_entry = (coords, time_str, source, code)
-                    
-                    # 检查是否与已有条目重复
+
                     is_duplicate = False
                     for existing in added_entries:
                         if should_deduplicate(existing, new_entry):
                             is_duplicate = True
                             print(f"[去重] {code} 被 {existing[3]} 覆盖")
                             break
-                    
+
                     if not is_duplicate:
-                        dataDict["CODE"].append(code)
-                        dataDict["COORDINATES"].append(coords)
-                        dataDict["TIME"].append(time_str)
-                        dataDict["PLATID"].append(fns_id[i])
-                        dataDict["RAWMESSAGE"].append(fns_raw[i])
-                        dataDict["SOURCE"].append(source)
+                        data_dict["CODE"].append(code)
+                        data_dict["COORDINATES"].append(coords)
+                        data_dict["TIME"].append(time_str)
+                        data_dict["PLATID"].append(fns_id[i])
+                        data_dict["RAWMESSAGE"].append(fns_raw[i])
+                        data_dict["SOURCE"].append(source)
                         added_entries.append(new_entry)
-            print(f"爬取来源{source_num}: FNS_NOTAM_SEARCH, 获取 {len(fns_code)} 条航警")
+            print(f"[进度] 来源 {source_num}: FNS_NOTAM_SEARCH, 有效落区 {len(fns_code)} 条")
 
     # 中国海事局海警
     if config.FETCH_MSA:
@@ -656,24 +1119,23 @@ def fetch():
                     time_str = msa_data["TIME"][i]
                     source = msa_data.get("SOURCE", ["MSA_NAV"] * len(msa_data["CODE"]))[i] if "SOURCE" in msa_data else "MSA_NAV"
                     new_entry = (coords, time_str, source, code)
-                    
-                    # 检查是否与已有条目重复
+
                     is_duplicate = False
                     for existing in added_entries:
                         if should_deduplicate(existing, new_entry):
                             is_duplicate = True
                             print(f"[去重] {code} 被 {existing[3]} 覆盖")
                             break
-                    
+
                     if not is_duplicate:
-                        dataDict["CODE"].append(code)
-                        dataDict["COORDINATES"].append(coords)
-                        dataDict["TIME"].append(time_str)
-                        dataDict["PLATID"].append(msa_data["TRANSID"][i])
-                        dataDict["RAWMESSAGE"].append(msa_data["RAWMESSAGE"][i])
-                        dataDict["SOURCE"].append(source)
+                        data_dict["CODE"].append(code)
+                        data_dict["COORDINATES"].append(coords)
+                        data_dict["TIME"].append(time_str)
+                        data_dict["PLATID"].append(msa_data["TRANSID"][i])
+                        data_dict["RAWMESSAGE"].append(msa_data["RAWMESSAGE"][i])
+                        data_dict["SOURCE"].append(source)
                         added_entries.append(new_entry)
-                print(f"爬取来源{source_num}: MSA_NAV_SEARCH, 获取 {len(msa_data['CODE'])} 条海警")
+                print(f"[进度] 来源 {source_num}: MSA_NAV_SEARCH, 获取 {len(msa_data['CODE'])} 条海警")
         except Exception as e:
             print(f"[错误] MSA海警爬取失败: {e}")
             traceback.print_exc()
@@ -689,40 +1151,38 @@ def fetch():
                     time_str = msi_data["TIME"][i]
                     source = msi_data.get("SOURCE", ["MSI_NAV"] * len(msi_data["CODE"]))[i] if "SOURCE" in msi_data else "MSI_NAV"
                     new_entry = (coords, time_str, source, code)
-                    
-                    # 检查是否与已有条目重复
+
                     is_duplicate = False
                     for existing in added_entries:
                         if should_deduplicate(existing, new_entry):
                             is_duplicate = True
                             print(f"[去重] {code} 被 {existing[3]} 覆盖")
                             break
-                    
+
                     if not is_duplicate:
-                        dataDict["CODE"].append(code)
-                        dataDict["COORDINATES"].append(coords)
-                        dataDict["TIME"].append(time_str)
-                        dataDict["PLATID"].append(msi_data["TRANSID"][i])
-                        dataDict["RAWMESSAGE"].append(msi_data["RAWMESSAGE"][i])
-                        dataDict["SOURCE"].append(source)
+                        data_dict["CODE"].append(code)
+                        data_dict["COORDINATES"].append(coords)
+                        data_dict["TIME"].append(time_str)
+                        data_dict["PLATID"].append(msi_data["TRANSID"][i])
+                        data_dict["RAWMESSAGE"].append(msi_data["RAWMESSAGE"][i])
+                        data_dict["SOURCE"].append(source)
                         added_entries.append(new_entry)
-                print(f"爬取来源{source_num}: MSI_NAV_SEARCH, 获取 {len(msi_data['CODE'])} 条海警")
+                print(f"[进度] 来源 {source_num}: MSI_NAV_SEARCH, 获取 {len(msi_data['CODE'])} 条海警")
         except Exception as e:
             print(f"[错误] MSI海警爬取失败: {e}")
             traceback.print_exc()
 
-    dataDict["NUM"] = len(dataDict["CODE"])
-    dataDict["CLASSIFY"] = classify_data(dataDict)
-    dataDict["ALTITUDE"] = extract_altitude(dataDict["RAWMESSAGE"])
-    print(dataDict)
-    print(f"使用时请不要关闭控制台，在浏览器中访问 http://{config.WEBVIEW_HOST}:{config.WEBVIEW_PORT} 以开始使用")
-    return jsonify(dataDict)
+    data_dict["NUM"] = len(data_dict["CODE"])
+    data_dict["CLASSIFY"] = classify_data(data_dict)
+    data_dict["ALTITUDE"] = extract_altitude(data_dict["RAWMESSAGE"])
+    print(f"[进度] 态势聚合完成：{len(data_dict['CLASSIFY'])} 个发射窗口组 · {data_dict['NUM']} 片落区")
+    return jsonify(data_dict)
 
 
 @app.route('/save_image', methods=['POST'])
 def save_image():
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         default_name = data.get('default_name', 'notam_export.png')
         data_url = data.get('data_url')
 
@@ -730,12 +1190,9 @@ def save_image():
             return jsonify({"error": "缺少 data_url 参数"}), 400
 
         print("正在保存导出的图片...")
+        _header, encoded = data_url.split(",", 1)
+        raw_bytes = base64.b64decode(encoded)
 
-        # 从 data URL 提取 base64 数据
-        header, encoded = data_url.split(",", 1)
-        data = base64.b64decode(encoded)
-
-        # 弹出“另存为”对话框（在 webview/GUI 环境中正常工作）
         if filedialog is None:
             return jsonify({
                 "success": False,
@@ -755,30 +1212,24 @@ def save_image():
         )
         if file_path:
             with open(file_path, 'wb') as f:
-                f.write(data)
+                f.write(raw_bytes)
             try:
-                # 从字节数据创建图片对象
-                img = Image.open(BytesIO(data))
-
+                img = Image.open(BytesIO(raw_bytes))
                 if win32clipboard is not None:
-                    # 转换为BMP格式用于剪贴板
                     output = BytesIO()
                     img.convert('RGB').save(output, 'BMP')
-                    bmp_data = output.getvalue()[14:]  # 去掉BMP文件头
+                    bmp_data = output.getvalue()[14:]
 
-                    # 复制到剪贴板
                     win32clipboard.OpenClipboard()
                     win32clipboard.EmptyClipboard()
                     win32clipboard.SetClipboardData(win32clipboard.CF_DIB, bmp_data)
                     win32clipboard.CloseClipboard()
-
                     print("图片已复制到剪贴板")
             except Exception as e:
                 print(f"复制到剪贴板失败: {e}")
             return jsonify({"success": True, "filePath": os.path.abspath(file_path)})
 
-        else:
-            return jsonify({"success": False, "message": "用户取消保存"})
+        return jsonify({"success": False, "message": "用户取消保存"})
     except Exception as e:
         print(f"保存图片错误: {e}")
         traceback.print_exc()
@@ -786,7 +1237,6 @@ def save_image():
 
 
 def start_flask():
-    # 添加Flask日志处理器
     flask_handler = FlaskLogHandler()
     flask_handler.setFormatter(logging.Formatter('%(message)s'))
     log.addHandler(flask_handler)

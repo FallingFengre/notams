@@ -1,6 +1,4 @@
 pywebview>=6.1
-numpy>=1.26,<2
-pandas>=2.3,<3
 requests>=2.32
 beautifulsoup4>=4.14
 shapely>=2.1
