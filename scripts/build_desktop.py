@@ -14,6 +14,7 @@ import configparser
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -48,6 +49,29 @@ def _write_portable_config(target_path: Path, browser_mode: bool) -> None:
         cfg.write(f)
 
 
+def _ensure_driver_executables(root_dir: Path) -> None:
+    """Ensure bundled Playwright node/driver binaries keep executable permissions."""
+    if not root_dir.exists():
+        return
+    for pattern in ("**/playwright/driver/node", "**/playwright/driver/playwright.sh"):
+        for path in root_dir.glob(pattern):
+            if path.is_file():
+                mode = path.stat().st_mode
+                path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _adhoc_codesign_macos(app_bundle: Path) -> None:
+    """Apply ad-hoc signature so Apple Silicon Gatekeeper/AMFI accepts the .app bundle."""
+    codesign = shutil.which("codesign")
+    if not codesign or not app_bundle.exists():
+        return
+    print(f"[签名] 正在对 {app_bundle.name} 执行 macOS ad-hoc 签名...")
+    subprocess.run(
+        [codesign, "--force", "--deep", "--sign", "-", str(app_bundle)],
+        check=False,
+    )
+
+
 def build_macos_dmg(app_bundle: Path, arch: str) -> Path | None:
     dmg_path = DIST_DIR / f"NOTAMS-macOS-{arch}.dmg"
     hdiutil = shutil.which("hdiutil")
@@ -80,6 +104,7 @@ def build_macos_dmg(app_bundle: Path, arch: str) -> Path | None:
     ]
     print(f"[打包] 正在使用 hdiutil 压制 DMG: {dmg_path.name} ...")
     subprocess.run(cmd, check=True)
+    shutil.rmtree(staging, ignore_errors=True)
     return dmg_path
 
 
@@ -87,7 +112,6 @@ def package_windows(arch: str) -> Path:
     bundle_dir = DIST_DIR / "notamChecker"
     if not bundle_dir.exists():
         raise FileNotFoundError(f"未找到打包目录: {bundle_dir}")
-    # Portable config next to exe (default browser_mode=false for pywebview, auto-fallback if missing)
     _write_portable_config(bundle_dir / "config.ini", browser_mode=False)
     archive_base = DIST_DIR / f"NOTAMS-Windows-{arch}-portable"
     zip_path = shutil.make_archive(str(archive_base), "zip", root_dir=DIST_DIR, base_dir="notamChecker")
@@ -98,7 +122,6 @@ def package_linux(arch: str) -> Path:
     bundle_dir = DIST_DIR / "notams"
     if not bundle_dir.exists():
         raise FileNotFoundError(f"未找到打包目录: {bundle_dir}")
-    # Default browser_mode=true on Linux to avoid webkit2gtk ABI mismatch across distros
     _write_portable_config(bundle_dir / "config.ini", browser_mode=True)
     archive_base = DIST_DIR / f"NOTAMS-Linux-{arch}-portable"
     tar_path = shutil.make_archive(str(archive_base), "gztar", root_dir=DIST_DIR, base_dir="notams")
@@ -116,10 +139,18 @@ def main() -> int:
         print(f"[错误] 缺少 spec 文件: {SPEC_FILE}", file=sys.stderr)
         return 1
 
-    try:
-        import PyInstaller  # noqa: F401
-    except ImportError:
-        print("[错误] 当前环境未安装 PyInstaller，请先执行: pip install pyinstaller", file=sys.stderr)
+    check_proc = subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--version"],
+        capture_output=True,
+        text=True,
+    )
+    if check_proc.returncode != 0:
+        err_out = (check_proc.stderr or check_proc.stdout or "").strip()
+        print(
+            f"[错误] 当前 Python 环境无法直接运行 PyInstaller ({sys.executable}):\n{err_out}\n"
+            "提示：请使用独立虚拟环境构建（例如 `uv venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller`）。",
+            file=sys.stderr,
+        )
         return 1
 
     if args.clean:
@@ -142,6 +173,8 @@ def main() -> int:
     if sys.platform == "darwin":
         app_path = DIST_DIR / "NOTAMS.app"
         if app_path.exists():
+            _ensure_driver_executables(app_path)
+            _adhoc_codesign_macos(app_path)
             artifacts.append(app_path)
             if not args.no_archive:
                 dmg = build_macos_dmg(app_path, arch)
@@ -149,11 +182,13 @@ def main() -> int:
                     artifacts.append(dmg)
     elif sys.platform == "win32":
         exe_dir = DIST_DIR / "notamChecker"
+        _ensure_driver_executables(exe_dir)
         artifacts.append(exe_dir)
         if not args.no_archive:
             artifacts.append(package_windows(arch))
     else:
         lin_dir = DIST_DIR / "notams"
+        _ensure_driver_executables(lin_dir)
         _write_portable_config(lin_dir / "config.ini", browser_mode=True)
         artifacts.append(lin_dir)
         if not args.no_archive:

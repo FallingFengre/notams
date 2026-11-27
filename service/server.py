@@ -768,6 +768,9 @@ _NOISY_ENDPOINTS = ('GET /logs', 'POST /logs/clear', 'GET /api/runtime_status')
 
 
 class PrintCapture:
+    encoding = 'utf-8'
+    errors = 'replace'
+
     def __init__(self, original_stream):
         self.original_stream = original_stream
 
@@ -776,11 +779,21 @@ class PrintCapture:
             if not any(ep in message for ep in _NOISY_ENDPOINTS):
                 log_capture.add_log(message.strip())
         if self.original_stream:
-            self.original_stream.write(message)
+            try:
+                self.original_stream.write(message)
+            except Exception:
+                pass
+        return len(message) if message else 0
 
     def flush(self):
         if self.original_stream:
-            self.original_stream.flush()
+            try:
+                self.original_stream.flush()
+            except Exception:
+                pass
+
+    def isatty(self):
+        return False
 
 
 original_stdout = sys.stdout
