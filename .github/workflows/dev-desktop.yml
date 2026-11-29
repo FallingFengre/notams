@@ -50,6 +50,8 @@ jobs:
       - name: Build and install Windows setup
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          PYTHONUTF8: '1'
         run: |
           $compiler = Join-Path $env:RUNNER_TEMP 'inno'
           ./scripts/install_inno.ps1 $compiler
