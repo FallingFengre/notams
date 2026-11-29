@@ -2773,3 +2773,21 @@ body.drawer-open .globe-controls {
         display: none;
     }
 }
+
+/* Optional Leaflet overlays and notice details */
+.map-tools-bar { display: flex; gap: 2px; }
+.map-tools-bar button { display: grid; place-items: center; width: 32px; height: 32px; }
+.map-tools-bar button[aria-pressed="true"] { color: var(--accent-cyan); }
+.map-icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.map-coordinate-tooltip {
+    position: absolute; z-index: 650; pointer-events: none; padding: 5px 8px;
+    border-radius: 4px; background: #101827; color: white; white-space: nowrap;
+}
+.map-coordinate-tooltip.touch-coordinates {
+    left: 50%; bottom: max(105px, 24%); transform: translateX(-50%);
+}
+.notam-original {
+    max-height: min(34vh, 260px); overflow: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; margin: 0; user-select: text; touch-action: pan-y;
+}
+.hud-popup-card.viewing-original :is(.hud-popup-grid, .hud-popup-section) { display: none; }

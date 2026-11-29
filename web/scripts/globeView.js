@@ -1469,30 +1469,7 @@
             closeGlobePopup();
         });
 
-        if (meta) {
-            popupHost.querySelectorAll('.hud-copy-btn').forEach(btn => {
-                btn.onclick = ev => {
-                    ev.stopPropagation();
-                    const kind = btn.dataset.copyKind;
-                    if (kind === 'raw') handleCopy(meta.rawMessage || meta.coordinates, '原始报文');
-                    else if (kind === 'coords') handleCopy(meta.coordinates, '标准坐标串');
-                    else if (kind === 'geojson') handleCopy(AeroGeo.buildGeoJSON(meta), 'GeoJSON');
-                };
-            });
-
-            const altBtn = popupHost.querySelector('.toggle-alternate-btn');
-            if (altBtn) {
-                altBtn.onclick = ev => {
-                    ev.stopPropagation();
-                    const box = popupHost.querySelector(`#${altBtn.dataset.altTarget}`);
-                    if (!box) return;
-                    const hidden = box.style.display === 'none';
-                    box.style.display = hidden ? 'flex' : 'none';
-                    const cnt = box.querySelectorAll('.alternate-time-item').length;
-                    altBtn.textContent = hidden ? '收起备用窗口 ▴' : `展开 ${cnt} 个备用窗口 ▾`;
-                };
-            }
-        }
+        if (meta) wireNoticeActions(popupHost, meta, requestRender);
 
         requestRender();
     }
