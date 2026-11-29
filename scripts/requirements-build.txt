@@ -1,0 +1,12 @@
+-r ../requirements.txt
+# Versions used for the lightweight desktop release (Windows x64 / macOS arm64).
+Flask==3.1.3
+requests==2.34.2
+beautifulsoup4==4.15.0
+shapely==2.2.0
+pillow==13.0.0
+pywebview==6.2.1
+pywin32==312; sys_platform == "win32"
+pythonnet==3.2.1; sys_platform == "win32"
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

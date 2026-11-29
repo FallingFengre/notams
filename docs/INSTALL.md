@@ -56,6 +56,19 @@ python3 scripts/build_desktop.py --clean
 - **Windows**：`dist/notamChecker/` 与 `dist/NOTAMS-Windows-<arch>-portable.zip`
 - **Linux**：`dist/notams/` 与 `dist/NOTAMS-Linux-<arch>-portable.tar.gz`
 
+在 Windows x64 构建当前用户安装包，使用 PowerShell、64 位 Python 和 Inno Setup 6：
+
+```powershell
+python -m pip install -r scripts/requirements-build.txt
+.\scripts\install_inno.ps1 "$env:TEMP\notams-inno"
+$env:NOTAMS_ISCC = "$env:TEMP\notams-inno\ISCC.exe"
+python scripts/build_desktop.py --installer
+```
+
+运行 `dist/NOTAMS-Windows-x64-setup.exe` 安装并从开始菜单打开 NOTAMS。原生窗口需要 Microsoft Edge WebView2 Runtime。安装版默认在 `%APPDATA%\notams` 保存配置与缓存。便携 ZIP 继续使用可执行文件旁的配置。
+
+推送到 `dev` 后，GitHub Actions 先运行离线回归，再在 Windows 和 macOS 上构建、安装或挂载并启动程序。可在该提交的 **Dev desktop builds** 运行页下载带提交 SHA 的安装包与 DMG。正式版本沿用仓库已有的 tag 和 GitHub Releases。
+
 ### 方式四：Docker / NAS 轻量容器部署
 
 ```bash

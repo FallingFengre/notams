@@ -16,6 +16,7 @@ import argparse
 import configparser
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -121,6 +122,18 @@ def package_windows(arch: str) -> Path:
     return Path(zip_path)
 
 
+def build_windows_installer() -> Path:
+    compiler = os.environ.get("NOTAMS_ISCC") or shutil.which("ISCC.exe")
+    if not compiler:
+        raise RuntimeError("请将 Inno Setup 6 的 ISCC.exe 加入 PATH 或设置 NOTAMS_ISCC。")
+    project = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    version = re.search(r'^version = "([\d.]+)"$', project, re.MULTILINE)
+    if not version:
+        raise ValueError("pyproject.toml 缺少数值版本号")
+    subprocess.run([compiler, f"/DAppVersion={version[1]}", str(PROJECT_ROOT / "scripts/notams-windows.iss")], check=True)
+    return DIST_DIR / "NOTAMS-Windows-x64-setup.exe"
+
+
 def package_linux(arch: str) -> Path:
     bundle_dir = DIST_DIR / "notams"
     if not bundle_dir.exists():
@@ -135,6 +148,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build cross-platform NOTAMS desktop bundle.")
     parser.add_argument("--clean", action="store_true", help="Clean build/ and dist/ before building")
     parser.add_argument("--no-archive", action="store_true", help="Skip DMG / ZIP / TAR.GZ compression")
+    parser.add_argument("--installer", action="store_true", help="Also build a per-user Windows x64 installer with Inno Setup")
     parser.add_argument("--console", action="store_true", help="Keep console window visible on Windows/macOS")
     parser.add_argument(
         "--with-camoufox",
@@ -142,6 +156,8 @@ def main() -> int:
         help="Include optional Playwright + Camoufox browser driver for FAA historical archive search",
     )
     args = parser.parse_args()
+    if args.installer and (sys.platform != "win32" or _arch_tag() != "x64" or sys.maxsize <= 2**32):
+        parser.error("--installer requires Windows and a native x64 Python interpreter")
 
     if not SPEC_FILE.exists():
         print(f"[错误] 缺少 spec 文件: {SPEC_FILE}", file=sys.stderr)
@@ -202,6 +218,8 @@ def main() -> int:
         artifacts.append(exe_dir)
         if not args.no_archive:
             artifacts.append(package_windows(arch))
+        if args.installer:
+            artifacts.append(build_windows_installer())
     else:
         lin_dir = DIST_DIR / "notams"
         if args.with_camoufox:
