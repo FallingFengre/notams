@@ -168,8 +168,8 @@ def _polygon_areas(text, points, labels):
             }
 
 
-def parse_areas(text):
-    """Return areas in the order described, preserving the published vertex order."""
+def boundary_sections(text):
+    """Keep only the published boundary text, separating explicitly named areas."""
     text = unicodedata.normalize('NFKC', html.unescape(text)).upper()
     text = re.sub(r'\{[^}]*\}|%[^%]*%|@', ' ', text)
     body = re.search(r'(?<![A-Z0-9])E\)\s*(.*?)(?=\s+[FG]\)|\s+CREATED:|\Z)', text, re.S)
@@ -177,7 +177,11 @@ def parse_areas(text):
         text = body[1]
     elif re.search(r'\bQ\)', text):
         return []
+    return _AREA_LABEL.split(text)
 
+
+def parse_areas(text):
+    """Return areas in the order described, preserving the published vertex order."""
     points, labels = [], []
 
     def tokenize(match):
@@ -197,7 +201,8 @@ def parse_areas(text):
         return f'@{len(points) - 1}@'
 
     areas = []
-    for section in _AREA_LABEL.split(_COORDINATE.sub(tokenize, text)):
+    for boundary in boundary_sections(text):
+        section = _COORDINATE.sub(tokenize, boundary)
         if 'INVALID_COORDINATE' in section:
             continue
         if _CURVED_BOUNDARY.search(section):

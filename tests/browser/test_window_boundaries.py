@@ -45,6 +45,39 @@ def cached_map(tmp_path):
             server.server_close()
 
 
+@pytest.mark.parametrize("offline", [False, True])
+def test_manual_draw_uses_published_body_areas(cached_map, offline):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(cached_map + "/") else r.abort())
+        if offline:
+            page.route("**/api/parse_manual", lambda r: r.abort())
+        page.goto(cached_map)
+        page.wait_for_function("polygonAuto.length === 2")
+        page.locator("#tabBtnManual").click()
+        header = "A0001/26 NOTAMN\nQ) ZZZZ/QTEST/IV/BO/W/000/999/1200N01000E001\nE) "
+        pair = "1300N01100E-1400N01100E"
+        warning = page.locator("#warningInput")
+        draw = page.locator("#btnDrawManual")
+        for body in (pair, "AREA A: " + pair + " AREA B: 1400N01200E"):
+            warning.fill(header + body)
+            draw.click()
+            error = page.locator(".toast-error").filter(has_text="区域几何").last
+            error.wait_for(state="visible")
+            assert page.evaluate("manualNotams.length === 0 && collectAllVisibleDropZones().length === 2")
+            error.evaluate("element => element.remove()")
+
+        valid = header + "AREA A: " + pair + "-1400N01200E AREA B: 1500N01100E-1600N01100E-1600N01200E"
+        warning.fill(valid)
+        draw.click()
+        page.wait_for_function("manualNotams.length === 2 && collectAllVisibleDropZones().length === 4")
+        rings = page.evaluate("manualNotams.map(n => n.GEOMETRY.points)")
+        assert sorted(rings) == [[[13, 11], [14, 11], [14, 12]], [[15, 11], [16, 11], [16, 12]]]
+        assert page.evaluate("raw => manualNotams.every(n => n.RAWMESSAGE === raw)", valid)
+        browser.close()
+
+
 def test_window_boundaries_and_exports(cached_map):
     with pw.sync_playwright() as playwright:
         browser = playwright.chromium.launch()
