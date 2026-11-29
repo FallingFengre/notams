@@ -94,17 +94,25 @@
             }
 
             var bounds = map.getPixelBounds();
-            var tileSize = layer.options.tileSize || 256;
+            var tileZoom = layer._tileZoom;
+            if (tileZoom == null) {
+                done();
+                return;
+            }
+            // Leaflet scales its native tile grid when the view is zoomed out or overzoomed.
+            var tileSize = layer.getTileSize().multiplyBy(map.getZoomScale(map.getZoom(), tileZoom));
 
             var tileBounds = L.bounds(
-                bounds.min.divideBy(tileSize)._floor(),
-                bounds.max.divideBy(tileSize)._floor()
+                bounds.min.unscaleBy(tileSize).floor(),
+                bounds.max.unscaleBy(tileSize).ceil().subtract([1, 1])
             );
 
             var tiles = [];
             for (var j = tileBounds.min.y; j <= tileBounds.max.y; j++) {
                 for (var i = tileBounds.min.x; i <= tileBounds.max.x; i++) {
-                    tiles.push(new L.Point(i, j));
+                    var coords = L.point(i, j);
+                    coords.z = tileZoom;
+                    if (layer._isValidTile(coords)) tiles.push(coords);
                 }
             }
 
@@ -126,13 +134,13 @@
             }
 
             tiles.forEach(function (tilePoint) {
-                var url = layer.getTileUrl(tilePoint);
+                var url = layer.getTileUrl(layer._wrapCoords(tilePoint));
                 var img = new Image();
                 img.crossOrigin = 'anonymous';
-                var tilePos = tilePoint.scaleBy(new L.Point(tileSize, tileSize)).subtract(bounds.min);
+                var tilePos = tilePoint.scaleBy(tileSize).subtract(bounds.min);
 
                 img.onload = function () {
-                    tileCtx.drawImage(img, tilePos.x, tilePos.y, tileSize, tileSize);
+                    tileCtx.drawImage(img, tilePos.x, tilePos.y, tileSize.x, tileSize.y);
                     loadedTiles++;
                     if (loadedTiles === totalTiles) finishTiles();
                 };

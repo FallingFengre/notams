@@ -1,10 +1,13 @@
 """End-to-end checks with two published areas in one window, independent of online sources."""
 
 import json
+from io import BytesIO
 import threading
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
+from shapely.geometry import shape
 from werkzeug.serving import make_server
 
 import config
@@ -16,8 +19,8 @@ pw = pytest.importorskip("playwright.sync_api")
 RAW = (
     "A0001/26 NOTAMN\nQ) ZGZU/QWMLW/IV/BO/W/000/999/0000N00000E010\n"
     "A) ZGZU\nE) AEROSPACE TEST\n"
-    "AREA A: N240000E1100000-N241000E1100000-N241000E1101000\n"
-    "AREA B: N260000E1100000-N261000E1100000-N261000E1101000\nG) UNL"
+    "AREA A BOUNDED BY N240000E1100000-N241000E1100000-N241000E1101000\n"
+    "AREA B BOUNDED BY N260000E1100000-N261000E1100000-N261000E1101000\nG) UNL"
 )
 NOTICES = {"ZGZU": [{"Message": RAW, "Number": "A0001/26", "transactionID": "101",
                      "startDate": "01/01/2026 0000", "endDate": "01/01/2026 1200"}]}
@@ -68,13 +71,105 @@ def test_manual_draw_uses_published_body_areas(cached_map, offline):
             assert page.evaluate("manualNotams.length === 0 && collectAllVisibleDropZones().length === 2")
             error.evaluate("element => element.remove()")
 
-        valid = header + "AREA A: " + pair + "-1400N01200E AREA B: 1500N01100E-1600N01100E-1600N01200E"
+        valid = header + "AREA A BOUNDED BY " + pair + "-1400N01200E AREA B BOUNDED BY 1500N01100E-1600N01100E-1600N01200E"
         warning.fill(valid)
         draw.click()
         page.wait_for_function("manualNotams.length === 2 && collectAllVisibleDropZones().length === 4")
         rings = page.evaluate("manualNotams.map(n => n.GEOMETRY.points)")
         assert sorted(rings) == [[[13, 11], [14, 11], [14, 12]], [[15, 11], [16, 11], [16, 12]]]
         assert page.evaluate("raw => manualNotams.every(n => n.RAWMESSAGE === raw)", valid)
+
+        bad_arc = header + "FROM N010000E0010000 ALONG AN ARC CENTERED ON N010000E0020000 TO N020000E0020000"
+        warning.fill(bad_arc)
+        draw.click()
+        page.locator(".toast-error").filter(has_text="圆弧").last.wait_for(state="visible")
+        assert page.evaluate("manualNotams.length") == 2
+        for curve in ("PART OF A CIRCLE CENTERED AT N100000E0100000 RADIUS OF 10KM FROM 20 DEGREES TO 80 DEGREES CLOCKWISE",
+                      "N000000E0000000-N001000E0000000 CLOCKWISE VIA A 10NM ARC CENTERED ON N000000E0000000 TO N000000E0001000"):
+            raw = header + curve
+            (reference,) = app.test_client().post("/parse_areas", json={"text": raw}).get_json()["GEOMETRY"]
+            warning.fill(raw)
+            draw.click()
+            page.wait_for_function("raw => manualNotams[0].RAWMESSAGE === raw", arg=raw)
+            rendered = page.evaluate("manualNotams[0].GEOMETRY")
+            assert rendered["type"] == reference["type"]
+            assert rendered["radiusMeters"] == reference["radiusMeters"]
+            assert rendered["coordinates"] == reference["coordinates"]
+
+        msi = "HYDROLANT 123/26 " + pair + "-1400N01200E"
+        warning.fill(msi)
+        draw.click()
+        page.wait_for_function("raw => manualNotams[0].RAWMESSAGE === raw", arg=msi)
+        assert page.evaluate("JSON.parse(AeroGeo.buildGeoJSON(manualNotams[0].polygon._hudMeta)).properties.source") == "MSI_NAV"
+        browser.close()
+
+
+def test_export_tiles_match_screen_at_native_and_scaled_zooms(cached_map):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 800, "height": 700})
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(cached_map + "/") else r.abort())
+        page.goto(cached_map)
+        page.add_style_tag(content="#tile-check .leaflet-tile-pane { filter: none !important }")
+        for zoom, lon, expected in ((2, 15, [3, 4, 3]), (4, 15, [4, 8, 7]), (5, 375, [4, 8, 7])):
+            canvas = page.evaluate("""async ([zoom, lon]) => {
+                const box = document.createElement('div');
+                box.id = 'tile-check';
+                box.style.cssText = 'position:fixed;top:0;left:0;width:200px;height:160px;z-index:99999';
+                document.body.append(box);
+                const view = L.map(box, {zoomAnimation:false, fadeAnimation:false, zoomControl:false,
+                    attributionControl:false}).setView([10,lon], zoom);
+                window.testTileMap = view;
+                const tiles = L.tileLayer('local', {minNativeZoom:3, maxNativeZoom:4});
+                tiles.getTileUrl = function(p) {
+                    const tile = document.createElement('canvas');
+                    tile.width = tile.height = 2;
+                    const ctx = tile.getContext('2d');
+                    ctx.fillStyle = 'rgb(' + [this._getZoomForUrl(),p.x,p.y].map(v=>v*10).join(',') + ')';
+                    ctx.fillRect(0,0,2,2);
+                    return tile.toDataURL();
+                };
+                const loaded = new Promise(resolve=>tiles.once('load', resolve));
+                tiles.addTo(view);
+                await loaded;
+                const out = await new Promise(resolve=>leafletImageEnhanced(view, (_,image)=>resolve(image), {scale:1}));
+                const ctx = out.getContext('2d');
+                return [[100,80],[20,20],[180,140]].map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3));
+            }""", [zoom, lon])
+            screen = Image.open(BytesIO(page.locator("#tile-check").screenshot())).convert("RGB")
+            pixels = [list(screen.getpixel(pos)) for pos in ((100, 80), (20, 20), (180, 140))]
+            assert pixels[0] == [component * 10 for component in expected]
+            assert canvas == pixels
+            page.evaluate("testTileMap.remove(); document.getElementById('tile-check').remove()")
+        browser.close()
+
+
+def test_antimeridian_focus_and_geojson(cached_map):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(cached_map + "/") else r.abort())
+        page.goto(cached_map)
+        result = page.evaluate("""() => {
+            const east = [[1,179],[1,179.5],[2,179.5]];
+            const west = [[1,-179],[1,-179.5],[2,-179.5]];
+            const layers = [east,west].map(latlngs=>Object.assign(L.polygon(latlngs), {_hudMeta:{latlngs}}));
+            let captured;
+            map.flyToBounds = bounds => { captured = bounds; };
+            locateZoneGroup(layers);
+            const ring = [[0,179],[0,-179],[2,-179],[2,179]];
+            const concave = [[0,179],[0,-178],[1,-178],[1,179.5],[2,179.5],[2,-178],[3,-178],[3,179]];
+            return {span:captured.getEast()-captured.getWest(), center:captured.getCenter().lng,
+                geometries:[ring,[...ring].reverse(),concave].map(latlngs=>JSON.parse(AeroGeo.buildGeoJSON({latlngs})).geometry)};
+        }""")
+        assert result["span"] == pytest.approx(2)
+        assert abs(result["center"]) == pytest.approx(180)
+        for geom, pieces, area in zip(result["geometries"], (2, 2, 3), (4, 4, 6.5)):
+            assert geom["type"] == "MultiPolygon" and len(geom["coordinates"]) == pieces
+            assert shape(geom).is_valid and shape(geom).area == pytest.approx(area)
+            for (ring,) in geom["coordinates"]:
+                assert ring[0] == ring[-1] and all(-180 <= p[0] <= 180 for p in ring)
+                assert all(abs(a[0] - b[0]) <= 180 for a, b in zip(ring, ring[1:]))
         browser.close()
 
 
@@ -148,5 +243,15 @@ def test_window_boundaries_and_exports(cached_map):
         with page.expect_request("**/save_image") as saved:
             page.evaluate("saveOrDownloadCanvas(document.createElement('canvas'), 'png', 1)")
         assert saved.value.post_data_json["data_url"].startswith("data:image/png;base64,")
+        for status, body, message in ((500, {"error":"write failed"}, "保存失败：write failed"),
+                                      (200, {"success":False,"message":"用户取消保存"}, "用户取消保存")):
+            page.unroute("**/save_image")
+            page.route("**/save_image", lambda r: r.fulfill(status=status, json=body))
+            page.evaluate("saveOrDownloadCanvas(document.createElement('canvas'), 'png', 1)")
+            page.locator(".hud-toast").filter(has_text=message).last.wait_for(state="visible")
+        data = page.evaluate("dict")
+        page.route("**/fetch?force=1", lambda r: r.fulfill(json={**data, "ERRORS":{"DAIP":"test failure"}}))
+        page.evaluate("refetchData(true)")
+        assert page.locator("#statusLabel").inner_text() == "DEGRADED"
         assert not errors
         browser.close()

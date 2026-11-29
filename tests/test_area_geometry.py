@@ -1,14 +1,18 @@
 """Unit tests for shared NOTAM geometry (polygon/circle/sector/arc), aviation parser, DAIP mapper, and PEM paths."""
 
 import ast
+import json
+from datetime import datetime
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import config
 from service import paths
 from service.area_geometry import parse_areas
+from service.fetch.MSI_NAV_SEARCH import MSI_NAV_SEARCH, extract_areas_with_time
+from service.fetch.MSA_NAV_SEARCH import MSA_NAV_SEARCH
 from service.fetch import daip, faa_browser
 from service.fetch.FNS_NOTAM_SEARCH import parse_current_notams
 from service.fetch.aviation_parser import has_unlimited_ceiling, is_relevant, parse_aviation_records
@@ -85,6 +89,25 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
             (area,) = response.get_json()["GEOMETRY"]
             self.assertEqual(area["points"], [[13, 11], [14, 11], [14, 12]])
 
+    def test_msa_uses_each_published_area_and_reports_http_errors(self):
+        raw = ("琼航警0001/26 自2099年01月01日0100时至0200时。"
+               " AREA A BOUNDED BY 01-00.00N/001-00.00E, 01-00.00N/002-00.00E, 02-00.00N/002-00.00E."
+               " AREA B BOUNDED BY 04-00.00N/004-00.00E, 04-00.00N/005-00.00E, 05-00.00N/005-00.00E.")
+        index = Mock(status_code=200, text='<li><a href="/test"><span>火箭测试</span></a></li>')
+        detail = Mock(status_code=200, text=f'<div class="text" id="ch_p">{raw}</div>')
+        with patch("service.fetch.MSA_NAV_SEARCH.requests.get", side_effect=[index, detail]):
+            result = MSA_NAV_SEARCH()
+        self.assertEqual(result["RAWMESSAGE"], [raw, raw])
+        self.assertEqual([len(area["points"]) for area in result["GEOMETRY"]], [3, 3])
+        with (patch.multiple(config, FETCH_DAIP=False, FETCH_FNS=False, FETCH_DINS=False, FETCH_MSI=False, FETCH_MSA=True),
+              patch("service.server._msa_cache_entry", None),
+              patch("service.fetch.MSA_NAV_SEARCH.requests.get", side_effect=[Mock(status_code=503), index, detail]) as fetch):
+            first = app.test_client().get("/fetch").get_json()
+            second = app.test_client().get("/fetch").get_json()
+        self.assertIn("503", first["ERRORS"]["MSA"])
+        self.assertEqual(second["NUM"], 2)
+        self.assertEqual(fetch.call_count, 3)
+
     def test_explicit_sector_and_arc(self):
         (sector,) = parse_areas(
             "PART OF A CIRCLE CENTERED AT N100000E0100000 RADIUS OF 10KM "
@@ -98,6 +121,36 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
         )
         self.assertEqual(arc["type"], "arcPath")
         self.assertGreater(len(arc["points"]), 3)
+
+    def test_named_boundaries_and_unsupported_arc(self):
+        a = "N010000E0010000-N010000E0020000-N020000E0020000"
+        b = "N040000E0040000-N040000E0050000-N050000E0050000"
+        raw = f"E) AREA A BOUNDED BY {a}\nAREA B BOUNDED BY {b}"
+        unsupported = "FROM N010000E0010000 ALONG AN ARC CENTERED ON N010000E0020000 TO N020000E0020000"
+        for route, key, rejected in (("/parse_areas", "text", 422), ("/api/parse_manual", "raw", 400)):
+            client = app.test_client()
+            result = client.post(route, json={key: raw}).get_json()["GEOMETRY"]
+            self.assertEqual([area["coordinates"] for area in result], [a, b])
+            response = client.post(route, json={key: unsupported})
+            self.assertEqual(response.status_code, rejected)
+            self.assertIn("圆弧", response.get_json()["error"])
+
+        for name in ("AREA 1:", "AREA 1 BOUNDED BY"):
+            msi = (f"HYDROLANT 123/26. 010100Z TO 010500Z JAN 26. {name} "
+                   "01-00.00N 001-00.00E, 01-00.00N 002-00.00E, 02-00.00N 002-00.00E. "
+                   f"{name.replace('1', '2')} 04-00.00N 004-00.00E, 04-00.00N 005-00.00E, 05-00.00N 005-00.00E.")
+            areas = extract_areas_with_time(msi, 2026)
+            self.assertEqual([points for _, points, _ in areas], [a.split("-"), b.split("-")])
+            self.assertTrue(all(time for _, _, time in areas))
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "msi_result.json"
+            row = {"CODE":["HYDROLANT 123/26"], "COORDINATES":[a + "-" + b], "TIME":[areas[0][2]],
+                   "TRANSID":["42"], "RAWMESSAGE":[msi], "SOURCE":["MSI_NAV"]}
+            cache.write_text(json.dumps({"timestamp": datetime.now().isoformat(), "data": row}))
+            with patch("service.fetch.MSI_NAV_SEARCH.get_cache_path", return_value=cache):
+                restored = MSI_NAV_SEARCH()
+            self.assertEqual(restored["COORDINATES"], [a, b])
+            self.assertEqual(restored["RAWMESSAGE"], [msi, msi])
 
     def test_routes_share_geometry_across_fetch_archive_parse_manual_and_parse_areas(self):
         raw = (

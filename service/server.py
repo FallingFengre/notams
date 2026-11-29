@@ -30,7 +30,7 @@ else:
     filedialog = win32clipboard = None
 
 import config
-from service.area_geometry import boundary_sections, parse_areas
+from service.area_geometry import boundary_sections, browser_boundary_rules, parse_areas
 from service.fetch.FNS_NOTAM_ARCHIVE_SEARCH import FNS_NOTAM_ARCHIVE_SEARCH
 from service.fetch.FNS_NOTAM_SEARCH import FNS_NOTAM_SEARCH
 from service.fetch.MSA_NAV_SEARCH import MSA_NAV_SEARCH, parse_msa_time
@@ -82,8 +82,9 @@ def _get_msa_data_cached(force_refresh: bool = False) -> Tuple[Dict[str, Any], b
         ):
             return _msa_cache_entry[1], True
     fresh = MSA_NAV_SEARCH()
-    with _msa_cache_lock:
-        _msa_cache_entry = (time.monotonic(), fresh)
+    if not fresh.get('ERRORS'):
+        with _msa_cache_lock:
+            _msa_cache_entry = (time.monotonic(), fresh)
     return fresh, False
 
 
@@ -690,7 +691,7 @@ def parse_manual_notam(raw_text: str) -> Dict[str, Any]:
 
     # 2. Primary geometry extraction via service.area_geometry.parse_areas (supports polygon, circle, sector, arcPath)
     normalized_areas: List[Dict[str, Any]] = []
-    geom_areas = parse_areas(text)
+    geom_areas = parse_areas(text, strict=True)
 
     for geom in geom_areas:
         gtype = geom.get("type")
@@ -961,7 +962,7 @@ class FlaskLogHandler(logging.Handler):
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', boundary_rules=browser_boundary_rules())
 
 
 @app.route('/placeholder')
@@ -1077,7 +1078,10 @@ def parse_manual_areas():
     text = payload.get('text') if isinstance(payload, dict) else None
     if not isinstance(text, str) or not text.strip():
         return jsonify(error='请填写航警正文或坐标'), 400
-    areas = parse_areas(text)
+    try:
+        areas = parse_areas(text, strict=True)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 422
     if not areas:
         return jsonify(error='未识别到可绘制的区域。请提供至少三个不同顶点，或明确的圆心和半径。'), 422
     return jsonify(areas=areas, GEOMETRY=areas)
@@ -1353,6 +1357,8 @@ def fetch():
     if config.FETCH_MSA:
         try:
             msa_data, msa_cached = _get_msa_data_cached(force_refresh=force_refresh)
+            if msa_data.get('ERRORS'):
+                data_dict.setdefault('ERRORS', {}).update(msa_data['ERRORS'])
             cache_flags.append(msa_cached)
             if msa_data.get("CODE"):
                 source_num += 1
@@ -1382,6 +1388,7 @@ def fetch():
                 print(f"[进度] 来源 {source_num}: MSA_NAV_SEARCH, 获取 {len(msa_data['CODE'])} 条海警")
         except Exception as e:
             print(f"[错误] MSA海警爬取失败: {e}")
+            data_dict.setdefault('ERRORS', {})['MSA'] = str(e)
             traceback.print_exc()
 
     # U.S. Maritime Administration海警
