@@ -5,6 +5,7 @@ import pytest
 from flask import Flask, jsonify, send_from_directory
 from pathlib import Path
 from werkzeug.serving import make_server
+from service.server import index
 
 pw = pytest.importorskip('playwright.sync_api')
 WEB = Path(__file__).resolve().parents[1] / 'web'
@@ -15,8 +16,8 @@ RING = [[35, 102], [35, 104], [37, 104], [37, 102]]
 
 @pytest.fixture(scope='module')
 def local_map():
-    site = Flask(__name__)
-    site.add_url_rule('/', view_func=lambda: send_from_directory(WEB / 'templates', 'index.html'))
+    site = Flask(__name__, template_folder=str(WEB / 'templates'))
+    site.add_url_rule('/', view_func=index)
     site.add_url_rule('/scripts/<path:f>', 'scripts', lambda f: send_from_directory(WEB / 'scripts', f))
     site.add_url_rule('/statics/<path:f>', 'statics', lambda f: send_from_directory(WEB / 'static', f))
     site.add_url_rule('/fetch', 'fetch', lambda: jsonify({
