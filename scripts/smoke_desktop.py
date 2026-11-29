@@ -8,7 +8,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -44,13 +44,22 @@ def check_bundle(executable):
                          "/statics/globe/world-topo.json", "/statics/globe/earth-satellite.jpg"):
                 with opener.open(base + path, timeout=5) as response:
                     assert response.read(80), path
-            raw = ("AREA A: N240000E1100000-N241000E1100000-N241000E1101000\n"
-                   "AREA B: N260000E1100000-N261000E1100000-N261000E1101000")
-            data = json.dumps({"raw": raw}).encode("utf-8")
-            request = Request(base + "/api/parse_manual", data=data,
-                              headers={"Content-Type": "application/json"})
-            with opener.open(request, timeout=5) as response:
-                result = json.load(response)
+            def parse_manual(raw):
+                request = Request(base + "/api/parse_manual", data=json.dumps({"raw": raw}).encode(),
+                                  headers={"Content-Type": "application/json"})
+                with opener.open(request, timeout=5) as response:
+                    return json.load(response)
+
+            header = "A0001/26 NOTAMN\nQ) ZZZZ/QTEST/IV/BO/W/000/999/1200N01000E001\nE) "
+            pair = "1300N01100E-1400N01100E"
+            try:
+                parse_manual(header + pair)
+            except HTTPError as error:
+                assert error.code == 400 and json.load(error)["GEOMETRY"] == []
+            else:
+                raise AssertionError("Two body vertices and a Q-line reference produced a boundary")
+            result = parse_manual(header + "AREA A: " + pair + "-1400N01200E\n"
+                                  "AREA B: 1500N01100E-1600N01100E-1600N01200E")
             assert [area["type"] for area in result["GEOMETRY"]] == ["polygon", "polygon"], result
             assert Path(status["data_dir"]).resolve() == Path(directory).resolve()
             print("Frozen app served its map, globe, ruler and two published areas.")

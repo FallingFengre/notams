@@ -75,7 +75,7 @@ jobs:
           trap 'hdiutil detach "$volume"' EXIT
           app="$volume/NOTAMS.app"
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/notams"
+          lipo "$app/Contents/MacOS/notams" -verify_arch arm64
           python scripts/smoke_desktop.py "$app/Contents/MacOS/notams"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
