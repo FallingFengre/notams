@@ -1,32 +1,38 @@
 // Split a published ring at a meridian. A concave ring can yield several disjoint pieces.
 function clipRingAtMeridian(ring, meridian, keepWest) {
-    const inside = point => keepWest ? point[0] <= meridian : point[0] >= meridian;
-    const outside = ring.findIndex(point => !inside(point));
+    const depth = point => keepWest ? meridian - point[0] : point[0] - meridian;
+    const outside = ring.findIndex(point => depth(point) < 0);
     if (outside < 0) return [ring];
+    function intersection(outer, inner) {
+        if (outer[0] === meridian) return outer;
+        const fraction = (meridian - outer[0]) / (inner[0] - outer[0]);
+        return [meridian, outer[1] + fraction * (inner[1] - outer[1])];
+    }
+    function endpoint(id, atStart, cut, inner) {
+        return {id, atStart, lat: cut[1], slope: (inner[1] - cut[1]) / depth(inner)};
+    }
     const chains = [];
     const ends = [];
     let chain = [], previous = ring[outside];
     for (let step = 1; step <= ring.length; step++) {
         const point = ring[(outside + step) % ring.length];
-        if (inside(previous) !== inside(point)) {
-            const fraction = (meridian - previous[0]) / (point[0] - previous[0]);
-            chain.push([meridian, previous[1] + fraction * (point[1] - previous[1])]);
-        }
-        if (inside(point)) {
+        // Build chains strictly on this side. Pairing their ends adds exactly the
+        // occupied parts of the meridian, including any published edge along it.
+        if (depth(point) > 0) {
+            if (!chain.length) chain.push(intersection(previous, point));
             chain.push(point);
         } else if (chain.length) {
-            if (chain.some(p => p[0] !== meridian)) {
-                const id = chains.length;
-                ends.push({id, atStart: true, lat: chain[0][1]},
-                    {id, atStart: false, lat: chain[chain.length - 1][1]});
-                chains.push(chain);
-            }
+            const cut = intersection(point, previous);
+            chain.push(cut);
+            const id = chains.length;
+            ends.push(endpoint(id, true, chain[0], chain[1]), endpoint(id, false, cut, previous));
+            chains.push(chain);
             chain = [];
         }
         previous = point;
     }
-    // Consecutive crossings bound the intervals inside the polygon along the cut.
-    const crossings = ends.slice().sort((a, b) => a.lat - b.lat);
+    // At a shared tangent vertex, order edges as seen just inside the cut.
+    const crossings = ends.slice().sort((a, b) => a.lat - b.lat || a.slope - b.slope);
     for (let i = 0; i < crossings.length; i += 2) {
         crossings[i].next = crossings[i + 1];
         crossings[i + 1].next = crossings[i];

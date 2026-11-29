@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 import pytest
 from PIL import Image
-from shapely.geometry import shape
+from shapely.affinity import translate
+from shapely.geometry import LineString, Polygon, shape
+from shapely.ops import unary_union
 from werkzeug.serving import make_server
 
 import config
@@ -170,6 +172,58 @@ def test_antimeridian_focus_and_geojson(cached_map):
             for (ring,) in geom["coordinates"]:
                 assert ring[0] == ring[-1] and all(-180 <= p[0] <= 180 for p in ring)
                 assert all(abs(a[0] - b[0]) <= 180 for a, b in zip(ring, ring[1:]))
+        browser.close()
+
+
+def check_manual_geojson_copies(page):
+    # Use continuous longitudes for the reference polygon and published E/W notation in the UI.
+    samples = [
+        ([(180, 0), (180, 1), (182, 2), (178, 4)], 2),
+        ([(179, 0), (182, 0), (182, 1), (180, 1), (180, 2), (182, 2), (182, 3), (179, 3)], 3),
+        ([(179, 0), (182, 0), (182, 1), (180, 2), (182, 3), (182, 4), (179, 4)], 3),
+        ([(180, 0), (180, 1), (178, 2)], 1),
+        ([(10, 0), (12, 0), (11, 2)], 1),
+    ]
+    seam = LineString([(180, -90), (180, 90)])
+    page.locator("#tabBtnManual").click()
+    for points, expected_count in samples:
+        source = Polygon(points)
+        for ring in (points, list(reversed(points))):
+            fields = [
+                f"N{lat:02d}0000" + (f"E{lon:03d}0000" if lon <= 180 else f"W{360-lon:03d}0000")
+                for lon, lat in ring
+            ]
+            raw = "E) AREA A: " + "-".join(fields)
+            page.locator("#warningInput").fill(raw)
+            page.locator("#btnDrawManual").click()
+            page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=raw)
+            page.locator("#manualListContainer .zone-row").first.click()
+            popup = page.locator(".leaflet-popup").filter(has_text=raw)
+            popup.get_by_role("button", name="GeoJSON", exact=True).click()
+            feature = json.loads(page.evaluate("navigator.clipboard.readText()"))
+            assert feature["type"] == "Feature"
+            geometry = shape(feature["geometry"])
+            assert geometry.is_valid, (raw, geometry.wkt)
+            assert geometry.geom_type == ("Polygon" if expected_count == 1 else "MultiPolygon")
+            parts = [geometry] if expected_count == 1 else list(geometry.geoms)
+            assert len(parts) == expected_count
+            restored = []
+            for part in parts:
+                assert part.exterior.is_ccw and -180 <= part.bounds[0] <= part.bounds[2] <= 180
+                piece = translate(part, xoff=360) if part.bounds[2] < 0 else part
+                assert piece.boundary.difference(source.boundary.union(seam)).is_empty
+                restored.append(piece)
+            assert sum(p.area for p in restored) == pytest.approx(source.area)
+            assert unary_union(restored).equals(source)
+
+
+def test_manual_geojson_copies_at_meridian(cached_map):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(permissions=["clipboard-read", "clipboard-write"])
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(cached_map + "/") else r.abort())
+        page.goto(cached_map)
+        check_manual_geojson_copies(page)
         browser.close()
 
 
