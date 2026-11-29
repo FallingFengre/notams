@@ -142,28 +142,31 @@ def check_manual_mixed_coordinates(page):
     draw = page.locator("#btnDrawManual")
     triangle = "N010000E0010000-N010000E0020000-N020000E0020000"
     expected = [[1, 1], [1, 2], [2, 2], [2, 1]]
-    for fourth in ("N020000E0010000", "N02 00 00 E001 00 00", "02 00 00N 001 00 00E", "02-00.00N/001-00.00E"):
+    for fourth in ("N020000E0010000", "N02 00 00 E001 00 00", "02 00 00N 001 00 00E",
+                   "02-00.00N/001-00.00E", "02°00′00″N 001°00′00″E", "02N001E"):
         raw = f"E) AREA A: {triangle}-{fourth}"
         warning.fill(raw)
         draw.click()
         page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=raw)
         assert page.evaluate("manualNotams[0].GEOMETRY.points") == expected
     count = page.evaluate("manualNotams.length")
-    for fourth in ("N02 61 00 E001 00 00", "N02 ?? 00 E001 00 00"):
+    for fourth in ("N02 61 00 E001 00 00", "N02 ?? 00 E001 00 00", "N02 00 00 E001 ?? 00",
+                   "02-00.??N/001-00.00E", "02-00.00N/001-00.??E"):
         warning.fill(f"E) AREA A: {triangle}-{fourth}")
         draw.click()
         error = page.locator(".toast-error").filter(has_text="无效坐标").last
         error.wait_for(state="visible")
         assert page.evaluate("manualNotams.length") == count
         error.evaluate("e => e.remove()")
-    warning.fill(f"E) AREA A: {triangle}. AREA B: N02 00 00 E001 00 00")
-    draw.click()
-    page.locator(".toast-error").filter(has_text="区域几何不完整").last.wait_for(state="visible")
-    assert page.evaluate("manualNotams.length") == count
-    warning.fill(f"E) AREA A: {triangle}. AREA B: N02 ?? 00 E001 00 00")
-    draw.click()
-    page.locator(".toast-error").filter(has_text="无效坐标").last.wait_for(state="visible")
-    assert page.evaluate("manualNotams.length") == count
+    for incomplete in ("N02 00 00 E001 00 00", "N02 ?? 00 E001 00 00", "N02 00 00 E001 ?? 00",
+                       "N02 00 00", "BOUNDARY NOT PROVIDED", ""):
+        warning.fill(f"E) AREA A: {triangle}. AREA B: {incomplete}")
+        draw.click()
+        error = page.locator(".toast-error").last
+        error.wait_for(state="visible")
+        assert any(text in error.inner_text() for text in ("区域几何不完整", "无效坐标"))
+        assert page.evaluate("manualNotams.length") == count
+        error.evaluate("e => e.remove()")
 
 
 def check_manual_notice_references(page):

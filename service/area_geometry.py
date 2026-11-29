@@ -11,9 +11,12 @@ def _coordinate_pair(*, manual=False):
         degrees = rf'\d{{{width}}}'
         ddm = rf'\d{{1,{width}}}[-°]\s*\d{{1,2}}\.\d+'
         dms = degrees + r'\s*\d{2}(?:\s*\d{2}(?:\.\d+)?)?'
-        # Legacy pasted coordinates can have decimal minutes or zero-padded seconds.
-        compact = '|' + degrees + r'\d{2,}(?:\.\d+)?' if manual else ''
-        return rf'(?:{ddm}|{dms}{compact})'
+        forms = [ddm, dms]
+        if manual:
+            # Keep the older manual forms, including symbolic DMS and bare degrees.
+            forms.extend((rf"""\d{{1,{width}}}\s*[°度]\s*\d{{1,2}}\s*[′'分]\s*(?:\d{{1,2}}(?:\.\d+)?)?\s*(?:′′|[″"秒])?""",
+                          degrees + r'\d{2,}(?:\.\d+)?', degrees))
+        return '(?:' + '|'.join(forms) + ')'
 
     lat, lon = component(2), component(3)
     separator = r'[\s,/;、-]*' if manual else r'[\s,/]*'
@@ -28,17 +31,17 @@ def _coordinate_pair(*, manual=False):
 PUBLISHED_COORDINATE = _coordinate_pair()
 _MANUAL_COORDINATE = _coordinate_pair(manual=True)
 _NOTICE_OR_ROUTE_ID = re.compile(
-    r'\b[A-Z]\d{4}/\d{2}\b|\b(?:RTE|ROUTE|AIRWAY)S?\s+[A-Z]{1,3}\d{1,3}[A-Z]?\b'
+    r'\b(?:[A-Z]\d{4}|(?:HYDROLANT|HYDROPAC|HYDROARC|NAVAREA\s+[IVX]+)\s+\d+)/\d{2}\b'
+    r'|\b(?:RTE|ROUTE|AIRWAY)S?\s+[A-Z]{1,3}\d{1,3}[A-Z]?\b'
 )
-# A stray axis is evidence of a lost vertex when it is part of the coordinate
-# list. Words and sentence endings delimit surrounding notice metadata.
-_LIST_GAP = r'''(?:[\d\s,;:/、°'′"″?–—-]|\.(?=\d)|\b(?:TO|AND)\b)*'''
-_AXIS_FRAGMENT = r'(?:(?<![A-Z0-9])[NSEW]\s*\d|\d\s*[NSEW](?![A-Z]))'
-_MISSING_COMPONENT = r'[\d\s.-]*[?_]+[\d\s.?_-]*'
-_COORDINATE_FRAGMENT = re.compile(
-    rf'@\d+@{_LIST_GAP}{_AXIS_FRAGMENT}|{_AXIS_FRAGMENT}{_LIST_GAP}@\d+@'
-    rf'|(?<![A-Z0-9])[NS]\s*\d{_MISSING_COMPONENT}[EW]\s*\d'
+# Each matched vertex becomes @n@. Inspect the complete coordinate run around
+# these markers. Prose and sentence boundaries end the run.
+_COORDINATE_RUN = re.compile(
+    r'''(?:@\d+@|(?<![A-Z])(?:[NSEW]|X+)(?![A-Z])|\b(?:TO|AND)\b|[\d\s,;:/、°'′"″度分秒?_*–—-]'''
+    r'|(?<=[\d?_X])\.(?=[\d?_X]))+'
 )
+_VERTEX_REMAINDER = re.compile(r'[?_*X]|^(?=[\s\S]*\d)[\s\S]*(?<![A-Z])[NSEW](?![A-Z])')
+_ORPHAN_NUMBER = re.compile(r'@\d+@\s*(?:[–—、/-]|TO\b)\s*\d|\d{4,}\s*(?:[–—、/-]|\bTO)\s*@\d+@')
 _INVALID_COORDINATE = '区域边界中有无效坐标，请核对每个顶点的经纬度。'
 _INCOMPLETE_POLYGON = '区域几何不完整，每个多边形至少需要 3 个不同顶点。'
 _POINT = re.compile(r'@(\d+)@')
@@ -78,7 +81,8 @@ def browser_boundary_rules():
 
     return {
         'areaLabel': js(_AREA_LABEL), 'coordinate': js(_MANUAL_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
-        'coordinateFragment': js(_COORDINATE_FRAGMENT), 'coordinateError': _INVALID_COORDINATE,
+        'coordinateRun': js(_COORDINATE_RUN), 'vertexRemainder': js(_VERTEX_REMAINDER),
+        'orphanNumber': js(_ORPHAN_NUMBER), 'coordinateError': _INVALID_COORDINATE,
         'noticeOrRouteId': js(_NOTICE_OR_ROUTE_ID),
         'polygonError': _INCOMPLETE_POLYGON,
         'sector': js(_SECTOR), 'arc': js(_ARC), 'circle': js(_CIRCLE_BOUNDARY),
@@ -87,7 +91,10 @@ def browser_boundary_rules():
 
 def _degrees(token, width):
     token = ''.join(token.split())
-    if '-' in token or '°' in token:
+    if re.search(r"[′'分]", token):
+        degree, minutes, *rest = re.findall(r'\d+(?:\.\d+)?', token)
+        seconds = float(rest[0]) if rest else 0
+    elif '-' in token or '°' in token:
         degree, minutes = re.split('[-°]', token)
         seconds = 0
     else:
@@ -95,7 +102,7 @@ def _degrees(token, width):
         if len(rest.partition('.')[0]) > 2:
             minutes, seconds = rest[:2], float(rest[2:])
         else:
-            minutes, seconds = rest, 0
+            minutes, seconds = rest or 0, 0
     degree, minutes = int(degree), float(minutes)
     limit = 90 if width == 2 else 180
     if minutes >= 60 or seconds >= 60 or degree > limit or (degree == limit and (minutes or seconds)):
@@ -251,14 +258,20 @@ def parse_areas(text, *, strict=False):
 
     coordinate = _MANUAL_COORDINATE if strict else PUBLISHED_COORDINATE
     areas = []
-    for boundary in boundary_sections(text):
+    for index, boundary in enumerate(boundary_sections(text)):
+        area_count = len(areas)
+        if strict:
+            boundary = _NOTICE_OR_ROUTE_ID.sub('|', boundary)
         section = coordinate.sub(tokenize, boundary)
         if 'INVALID_COORDINATE' in section:
             if strict:
                 raise ValueError(_INVALID_COORDINATE)
             continue
-        if strict and _COORDINATE_FRAGMENT.search(_NOTICE_OR_ROUTE_ID.sub('|', section)):
-            raise ValueError(_INVALID_COORDINATE)
+        if strict:
+            for run in _COORDINATE_RUN.finditer(section):
+                if _POINT.search(run[0]) and (_ORPHAN_NUMBER.search(run[0])
+                                              or _VERTEX_REMAINDER.search(_POINT.sub('', run[0]))):
+                    raise ValueError(_INVALID_COORDINATE)
         if _CURVED_BOUNDARY.search(section):
             curved_area = _curved_area(section, points)
             if curved_area:
@@ -294,4 +307,7 @@ def parse_areas(text, *, strict=False):
                 raise ValueError(_UNSUPPORTED_CURVE)
             end = match.end()
         areas.extend(_polygon_areas(section[end:], points, labels, strict))
+        # The preamble can contain only metadata. Every explicit area must draw.
+        if strict and index and len(areas) == area_count:
+            raise ValueError(_INCOMPLETE_POLYGON + ' 请核对是否含有无效坐标。')
     return areas

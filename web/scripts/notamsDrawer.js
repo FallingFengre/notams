@@ -79,7 +79,11 @@ function parseManualFallbackClient(rawText) {
     const body = cleaned.match(/(?:^|[^A-Z0-9])E\)\s*([\s\S]*?)(?=\s+[FG]\)|\s+CREATED:|$)/i);
     const boundary = body?.[1] ?? (/\bQ\)/i.test(cleaned) ? '' : cleaned);
     const sections = boundary.split(new RegExp(manualBoundaryRules.areaLabel, 'i'));
-    const geometries = sections.flatMap(parseManualBoundarySection);
+    const geometries = sections.flatMap((section, index) => {
+        const areas = parseManualBoundarySection(section);
+        if (index && !areas.length) throw new Error(manualBoundaryRules.polygonError + ' 请核对是否含有无效坐标。');
+        return areas;
+    });
     if (!geometries.length) {
         throw new Error('未能提取出有效的区域几何（至少需要 3 个不共点顶点或明确的圆心与半径）');
     }
@@ -109,12 +113,13 @@ function parseManualFallbackClient(rawText) {
 
 function manualCoordinateDegrees(token, width) {
     const value = token.replace(/\s/g, '');
-    const fields = value.split(/[-°]/);
+    const symbolic = /[′'分]/.test(value);
+    const fields = symbolic ? value.match(/\d+(?:\.\d+)?/g) : value.split(/[-°]/);
     const degree = Number(fields.length > 1 ? fields[0] : value.slice(0, width));
     const remainder = value.slice(width);
     const hasSeconds = fields.length === 1 && remainder.split('.')[0].length > 2;
     const minutes = Number(fields.length > 1 ? fields[1] : hasSeconds ? remainder.slice(0, 2) : remainder);
-    const seconds = hasSeconds ? Number(remainder.slice(2)) : 0;
+    const seconds = symbolic ? Number(fields[2] || 0) : hasSeconds ? Number(remainder.slice(2)) : 0;
     const result = degree + minutes / 60 + seconds / 3600;
     if (minutes >= 60 || seconds >= 60 || result > (width === 2 ? 90 : 180)) {
         throw new Error(manualBoundaryRules.coordinateError);
@@ -133,14 +138,20 @@ function manualArcPoints(center, radius, from, to, direction) {
 function parseManualBoundarySection(section) {
     const rules = manualBoundaryRules;
     const points = [];
-    const masked = section.toUpperCase().replace(/@/g, ' ').replace(
+    const boundary = section.toUpperCase().replace(/@/g, ' ').replace(new RegExp(rules.noticeOrRouteId, 'g'), '|');
+    const masked = boundary.replace(
         new RegExp(rules.coordinate, 'g'), (_, ns, lat, ew, lon, lat2, ns2, lon2, ew2) => {
             points.push([manualCoordinateDegrees(lat || lat2, 2) * ((ns || ns2) === 'S' ? -1 : 1),
                 manualCoordinateDegrees(lon || lon2, 3) * ((ew || ew2) === 'W' ? -1 : 1)]);
             return '@' + (points.length - 1) + '@';
         });
-    const coordinateList = masked.replace(new RegExp(rules.noticeOrRouteId, 'g'), '|');
-    if (new RegExp(rules.coordinateFragment).test(coordinateList)) throw new Error(rules.coordinateError);
+    const remainder = new RegExp(rules.vertexRemainder);
+    const orphan = new RegExp(rules.orphanNumber);
+    for (const [run] of masked.matchAll(new RegExp(rules.coordinateRun, 'g'))) {
+        if (run.includes('@') && (orphan.test(run) || remainder.test(run.replace(/@\d+@/g, '')))) {
+            throw new Error(rules.coordinateError);
+        }
+    }
     const pointsIn = text => Array.from(text.matchAll(/@(\d+)@/g), m => points[Number(m[1])]);
     const coords = vertices => vertices.map(p => formatPointStandardToken(...p)).join('-');
     function appendPolygons(fragment, geometries) {
