@@ -126,6 +126,8 @@ def main() -> None:
         try:
             import webview
 
+            # The export fallback uses an HTML download link with a native save dialog.
+            webview.settings['ALLOW_DOWNLOADS'] = True
             webview.create_window(
                 "NOTAMS 航图态势台",
                 f"http://{webview_host}:{webview_port}/placeholder",

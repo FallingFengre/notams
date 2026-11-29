@@ -109,5 +109,11 @@ def test_window_boundaries_and_exports(cached_map):
                 state = page.evaluate("GlobeView.getCameraState()")
                 assert state["lat"] == pytest.approx(25 + 5 / 60)
                 assert state["lng"] == pytest.approx(110 + 5 / 60)
+        # The desktop bridge can arrive after scripts have loaded.
+        page.route("**/save_image", lambda r: r.fulfill(json={"success": True, "filePath": "map.png"}))
+        page.evaluate("window.pywebview = {}")
+        with page.expect_request("**/save_image") as saved:
+            page.evaluate("saveOrDownloadCanvas(document.createElement('canvas'), 'png', 1)")
+        assert saved.value.post_data_json["data_url"].startswith("data:image/png;base64,")
         assert not errors
         browser.close()

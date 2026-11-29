@@ -3,8 +3,6 @@
 // Fixes missing FontAwesome spinner & includes Live + Archive + Manual zones
 // ==========================================================================
 
-const isPyWebView = typeof window.pywebview !== 'undefined';
-
 function triggerBrowserDownload(dataURL, fileName) {
     const link = document.createElement('a');
     link.download = fileName;
@@ -53,7 +51,7 @@ async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = fa
     const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
     const dataURL = outCanvas.toDataURL(mime, format === 'jpeg' ? 0.92 : 1.0);
 
-    if (isPyWebView) {
+    if (window.pywebview) {
         try {
             const resp = await fetch('/save_image', {
                 method: 'POST',
