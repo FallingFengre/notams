@@ -27,7 +27,18 @@ def _coordinate_pair(*, manual=False):
 
 PUBLISHED_COORDINATE = _coordinate_pair()
 _MANUAL_COORDINATE = _coordinate_pair(manual=True)
-_COORDINATE_FRAGMENT = re.compile(r'(?<![A-Z0-9])[NSEW]\s*\d|\d\s*[NSEW](?![A-Z])')
+_NOTICE_OR_ROUTE_ID = re.compile(
+    r'\b[A-Z]\d{4}/\d{2}\b|\b(?:RTE|ROUTE|AIRWAY)S?\s+[A-Z]{1,3}\d{1,3}[A-Z]?\b'
+)
+# A stray axis is evidence of a lost vertex when it is part of the coordinate
+# list. Words and sentence endings delimit surrounding notice metadata.
+_LIST_GAP = r'''(?:[\d\s,;:/、°'′"″?–—-]|\.(?=\d)|\b(?:TO|AND)\b)*'''
+_AXIS_FRAGMENT = r'(?:(?<![A-Z0-9])[NSEW]\s*\d|\d\s*[NSEW](?![A-Z]))'
+_MISSING_COMPONENT = r'[\d\s.-]*[?_]+[\d\s.?_-]*'
+_COORDINATE_FRAGMENT = re.compile(
+    rf'@\d+@{_LIST_GAP}{_AXIS_FRAGMENT}|{_AXIS_FRAGMENT}{_LIST_GAP}@\d+@'
+    rf'|(?<![A-Z0-9])[NS]\s*\d{_MISSING_COMPONENT}[EW]\s*\d'
+)
 _INVALID_COORDINATE = '区域边界中有无效坐标，请核对每个顶点的经纬度。'
 _INCOMPLETE_POLYGON = '区域几何不完整，每个多边形至少需要 3 个不同顶点。'
 _POINT = re.compile(r'@(\d+)@')
@@ -68,6 +79,7 @@ def browser_boundary_rules():
     return {
         'areaLabel': js(_AREA_LABEL), 'coordinate': js(_MANUAL_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
         'coordinateFragment': js(_COORDINATE_FRAGMENT), 'coordinateError': _INVALID_COORDINATE,
+        'noticeOrRouteId': js(_NOTICE_OR_ROUTE_ID),
         'polygonError': _INCOMPLETE_POLYGON,
         'sector': js(_SECTOR), 'arc': js(_ARC), 'circle': js(_CIRCLE_BOUNDARY),
         'circles': [js(pattern) for pattern in _CIRCLES], 'units': _UNITS, 'curveError': _UNSUPPORTED_CURVE,
@@ -245,7 +257,7 @@ def parse_areas(text, *, strict=False):
             if strict:
                 raise ValueError(_INVALID_COORDINATE)
             continue
-        if strict and _POINT.search(section) and _COORDINATE_FRAGMENT.search(section):
+        if strict and _COORDINATE_FRAGMENT.search(_NOTICE_OR_ROUTE_ID.sub('|', section)):
             raise ValueError(_INVALID_COORDINATE)
         if _CURVED_BOUNDARY.search(section):
             curved_area = _curved_area(section, points)

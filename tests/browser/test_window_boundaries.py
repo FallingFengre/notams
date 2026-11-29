@@ -160,6 +160,30 @@ def check_manual_mixed_coordinates(page):
     draw.click()
     page.locator(".toast-error").filter(has_text="区域几何不完整").last.wait_for(state="visible")
     assert page.evaluate("manualNotams.length") == count
+    warning.fill(f"E) AREA A: {triangle}. AREA B: N02 ?? 00 E001 00 00")
+    draw.click()
+    page.locator(".toast-error").filter(has_text="无效坐标").last.wait_for(state="visible")
+    assert page.evaluate("manualNotams.length") == count
+
+
+def check_manual_notice_references(page):
+    triangle = "N010000E0010000-N010000E0020000-N020000E0020000"
+    quad = "N392852E0955438-N385637E0955854-N390118E0970056-N393335E0965708"
+    summary = ("A1690/23 - A TEMPORARY DANGER AREA ESTABLISHED BOUNDED BY: " + quad +
+               " BACK TO START. VERTICAL LIMITS:SFC-UNL. SFC - UNL, 06 JUL 03:18 2023 UNTIL 06 JUL 04:45 2023.")
+    body = "A0001/26 NOTAMN\nQ) ZZZZ/QRTCA/IV/BO/W/000/999/0000N00000E010\nE) AREA A IS BOUNDED BY " + triangle
+    cases = [(summary.replace("A1690", series + "1690"), quad) for series in ("A", "E", "N")]
+    cases.extend((body + ending, triangle) for ending in (
+        ". REF NOTAM A1234/26.", ". REF NOTAM E1234/26.", ". ATS RTE A12 CLSD.", ". ATS RTE W12 CLSD.",
+        ", S2345/26.", ". AIRWAY N37.", ". RWY 12 AND HOLDING FIX N12.",
+    ))
+    page.locator("#tabBtnManual").click()
+    for raw, expected in cases:
+        page.locator("#warningInput").fill(raw)
+        page.locator("#btnDrawManual").click()
+        page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=raw)
+        (row,) = page.evaluate("raw => manualNotams.filter(n => n.RAWMESSAGE === raw).map(n => n.COORDINATES)", raw)
+        assert row == expected
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -173,6 +197,7 @@ def test_manual_partition_inputs(cached_map, offline):
         page.goto(cached_map)
         check_manual_partition_inputs(page)
         check_manual_mixed_coordinates(page)
+        check_manual_notice_references(page)
         browser.close()
 
 

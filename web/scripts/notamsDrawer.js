@@ -139,7 +139,8 @@ function parseManualBoundarySection(section) {
                 manualCoordinateDegrees(lon || lon2, 3) * ((ew || ew2) === 'W' ? -1 : 1)]);
             return '@' + (points.length - 1) + '@';
         });
-    if (new RegExp(rules.coordinateFragment).test(masked)) throw new Error(rules.coordinateError);
+    const coordinateList = masked.replace(new RegExp(rules.noticeOrRouteId, 'g'), '|');
+    if (new RegExp(rules.coordinateFragment).test(coordinateList)) throw new Error(rules.coordinateError);
     const pointsIn = text => Array.from(text.matchAll(/@(\d+)@/g), m => points[Number(m[1])]);
     const coords = vertices => vertices.map(p => formatPointStandardToken(...p)).join('-');
     function appendPolygons(fragment, geometries) {
