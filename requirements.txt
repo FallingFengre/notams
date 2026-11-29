@@ -1,9 +1,7 @@
-pywebview>=6.1
+Flask>=3.1
 requests>=2.32
 beautifulsoup4>=4.14
 shapely>=2.1
 pillow>=12.0
-Flask>=3.1
+pywebview>=6.1
 pywin32>=311; sys_platform == "win32"
-playwright>=1.40
-camoufox

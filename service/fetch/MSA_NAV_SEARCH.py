@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 from bs4 import BeautifulSoup
 import requests
 
+from service.area_geometry import parse_areas
+
 # 调试模式：True时不过滤过期航警
 DEBUG = True
 
@@ -182,6 +184,7 @@ def MSA_NAV_SEARCH():
     result = {
         "CODE": [],
         "COORDINATES": [],
+        "GEOMETRY": [],
         "TIME": [],
         "TRANSID": [],
         "RAWMESSAGE": [],
@@ -197,7 +200,7 @@ def MSA_NAV_SEARCH():
         response.encoding = 'utf-8'
         
         if response.status_code != 200:
-            print(f"[错误] 获取目录页失败，状态码: {response.status_code}")
+            print(f"[警告] 中国海事局目录页暂受访问限制 (HTTP {response.status_code})，已跳过海事补充源")
             return result
         
         soup = BeautifulSoup(response.text, 'html.parser')
@@ -290,22 +293,37 @@ def MSA_NAV_SEARCH():
                     except Exception as e:
                         print(f"[警告] 检查过期时间失败: {e}")
                 
-                # 7. 解析坐标
+                # 7. 解析几何区域与坐标（优先支持多边形及中文圆心/半径禁航区，回退至 DDM 坐标提取）
+                parsed_geoms = parse_areas(raw_text)
+                if parsed_geoms:
+                    for idx, geom in enumerate(parsed_geoms, 1):
+                        area_code = f"{code}_AREA{idx}" if len(parsed_geoms) > 1 else code
+                        result["CODE"].append(area_code)
+                        result["COORDINATES"].append(geom["coordinates"])
+                        result["GEOMETRY"].append(geom)
+                        result["TIME"].append(time_str)
+                        result["TRANSID"].append(article_id or '')
+                        result["RAWMESSAGE"].append(raw_text)
+                        result["SOURCE"].append("MSA_NAV")
+                    print(f"[进度] 解析成功: {code} ({len(parsed_geoms)} 片区域)")
+                    continue
+
                 coords = parse_coordinates(raw_text)
                 if len(coords) < 3:
                     print(f"[警告] 坐标点不足: {code}, 找到 {len(coords)} 个")
                     continue
-                
+
                 coordinates_str = '-'.join(coords)
-                
+
                 # 8. 添加到结果
                 result["CODE"].append(code)
                 result["COORDINATES"].append(coordinates_str)
+                result["GEOMETRY"].append(None)
                 result["TIME"].append(time_str)
                 result["TRANSID"].append(article_id or '')
                 result["RAWMESSAGE"].append(raw_text)
                 result["SOURCE"].append("MSA_NAV")
-                
+
                 print(f"[进度] 解析成功: {code}")
                 
             except Exception as e:

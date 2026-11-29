@@ -157,23 +157,38 @@
             var isPolyline = layer instanceof L.Polyline && !isPolygon;
 
             if (layer instanceof L.Circle || layer instanceof L.CircleMarker) {
-                var center = map.latLngToContainerPoint(layer.getLatLng());
-                var radius = layer instanceof L.Circle
-                    ? map.distance(layer.getLatLng(), map.containerPointToLatLng([center.x + layer.getRadius(), center.y]))
-                    : layer.getRadius();
+                var centerLatLng = layer.getLatLng();
+                var center = map.latLngToContainerPoint(centerLatLng);
+                var radius = layer._radius;
+                if (!(radius > 0)) {
+                    if (layer instanceof L.Circle) {
+                        var meters = layer.getRadius();
+                        var dLat = (meters / 6371008.8) * (180 / Math.PI);
+                        var northPt = map.latLngToContainerPoint([centerLatLng.lat + dLat, centerLatLng.lng]);
+                        radius = Math.max(1, Math.abs(center.y - northPt.y));
+                    } else {
+                        radius = layer.getRadius() || 4;
+                    }
+                }
 
+                var circColor = layer.options.fillColor || layer.options.color || '#22d3ee';
                 ctx.save();
                 ctx.beginPath();
                 ctx.arc(center.x, center.y, radius, 0, Math.PI * 2);
                 if (layer.options.fill !== false) {
-                    ctx.fillStyle = layer.options.fillColor || layer.options.color || '#22d3ee';
-                    ctx.globalAlpha = layer.options.fillOpacity !== undefined ? layer.options.fillOpacity : 0.25;
+                    var circAlpha = layer.options.fillOpacity !== undefined ? layer.options.fillOpacity : 0.25;
+                    var circHatch = layer instanceof L.Circle ? createHatchPattern(ctx, circColor, circAlpha) : null;
+                    ctx.globalAlpha = circHatch ? 1 : circAlpha;
+                    ctx.fillStyle = circHatch || circColor;
                     ctx.fill();
                 }
                 ctx.globalAlpha = layer.options.opacity !== undefined ? layer.options.opacity : 1;
-                ctx.strokeStyle = layer.options.color || '#22d3ee';
+                ctx.strokeStyle = layer.options.color || circColor;
                 ctx.lineWidth = layer.options.weight || 2;
+                var circDash = parseDashArray(layer.options.dashArray);
+                if (circDash.length > 0) ctx.setLineDash(circDash);
                 ctx.stroke();
+                ctx.setLineDash([]);
                 ctx.restore();
                 done();
                 return;

@@ -17,7 +17,7 @@
         <!-- 锚点 1：左上角「态势顶栏胶囊（Telemetry Status Pill）」 -->
         <header id="telemetryPill" class="hud-glass telemetry-pill">
             <div class="telemetry-main-row">
-                <div class="brand-cluster" title="NOTAMS 航天落区航图态势台">
+                <div class="brand-cluster" title="NOTAMS 航天落区航图态势台（DAIP + MSA 纯 HTTP 轻量引擎）">
                     <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                         <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="3 2" />
                         <path d="M12 4.2L16.2 16.8L12 14.3L7.8 16.8L12 4.2Z" fill="currentColor" />
@@ -27,15 +27,10 @@
 
                 <span class="hud-divider"></span>
 
-                <div class="status-badge-wrap" id="statusBadgeWrap" title="数据源与采集引擎状态">
+                <div class="status-badge-wrap" id="statusBadgeWrap" title="纯 HTTP 实时采集引擎状态（DAIP 全球情报区 + 中国海事局 MSA）">
                     <span id="statusDot" class="status-dot status-syncing"></span>
                     <span id="statusLabel" class="status-label mono-num">SYNCING</span>
                 </div>
-
-                <button id="btnInstallKernel" class="hud-cta-pill" type="button" style="display: none;" title="免命令行自动下载并初始化 Camoufox 无头浏览器内核">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    <span id="btnInstallKernelText">一键下载内核</span>
-                </button>
 
                 <span class="hud-divider hide-xs"></span>
 
@@ -53,11 +48,11 @@
 
                 <span class="hud-divider"></span>
 
-                <div id="statSummary" class="stat-summary mono-num" title="当前加载的活跃发射窗口组与落区多边形统计">
+                <div id="statSummary" class="stat-summary mono-num" title="当前加载的活跃发射窗口组与落区几何统计">
                     0 窗口 · 0 落区
                 </div>
 
-                <button id="btnTopRefresh" class="hud-icon-btn" type="button" title="强制同步在线航警与海事警告 (快捷键 R)" aria-label="刷新航警态势">
+                <button id="btnTopRefresh" class="hud-icon-btn" type="button" title="强制同步 DAIP 全球航警与中国海事局警告 (快捷键 R)" aria-label="刷新航警态势">
                     <svg id="refreshIconSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                         <path d="M3 3v5h5" />
@@ -70,7 +65,7 @@
             <!-- 非阻塞内联采集进度滚动槽 -->
             <div id="syncTicker" class="sync-ticker" style="display: none;">
                 <span class="ticker-spinner" aria-hidden="true"></span>
-                <span id="syncTickerText" class="sync-ticker-text mono-num">正在连接数据源同步最新航警...</span>
+                <span id="syncTickerText" class="sync-ticker-text mono-num">正在直连 DAIP 与海事局同步最新航警...</span>
             </div>
         </header>
 
@@ -91,8 +86,8 @@
 
             <span class="hud-divider"></span>
 
-            <!-- 态势辅助图层开关 -->
-            <div class="dock-toggles" role="group" aria-label="态势辅助图层">
+            <!-- 态势辅助图层与 WGS84 测距工具开关 -->
+            <div class="dock-toggles" role="group" aria-label="态势辅助图层与量算工具">
                 <button id="btnToggleSites" class="dock-btn active" type="button" title="显示/隐藏发射场与回收着陆场矢量地标">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
@@ -108,6 +103,14 @@
                         <circle cx="20.5" cy="5.5" r="2" fill="currentColor"/>
                     </svg>
                     <span class="dock-btn-label">航迹线</span>
+                </button>
+
+                <button id="btnToggleMeasure" class="dock-btn" type="button" aria-pressed="false" title="WGS84 测地线多点测距与方位角量算 (快捷键 M · 右键或 Esc 结束)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/>
+                        <path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/>
+                    </svg>
+                    <span class="dock-btn-label">测距</span>
                 </button>
             </div>
 
@@ -151,6 +154,29 @@
                 </button>
             </div>
         </nav>
+
+        <!-- WGS84 测地线测距悬浮读数舱 -->
+        <section id="measureHudPanel" class="hud-glass measure-hud-panel" aria-label="WGS84 测地线测距面板" style="display: none;">
+            <div class="popover-header">
+                <div class="measure-head-left">
+                    <span class="popover-title">WGS84 测地线量算</span>
+                    <span id="measureStatusTag" class="mini-pill mono-num">拾取起点</span>
+                </div>
+                <button id="btnMeasureClose" class="hud-icon-btn hud-icon-sm" type="button" title="关闭测距模式 (Esc)" aria-label="关闭测距">×</button>
+            </div>
+            <div class="measure-hud-body">
+                <div id="measureTotalText" class="measure-total-bar mono-num">点击航图选取测点（自动吸附发射场与顶点）</div>
+                <div id="measureEmptyHint" class="measure-empty-hint">
+                    左键连续选点绘制大圆测地线，支持跨 180° 日界线；右键或按 <kbd>Esc</kbd> 结束当前折线。
+                </div>
+                <ol id="measureSegmentList" class="measure-seg-list" style="display: none;"></ol>
+                <div class="measure-footer-actions">
+                    <button id="btnMeasureResume" class="hud-btn hud-btn-secondary hud-btn-xs" type="button" style="display: none;">+ 继续选点</button>
+                    <button id="btnMeasureUndo" class="hud-btn hud-btn-ghost hud-btn-xs" type="button" disabled>撤销上一点</button>
+                    <button id="btnMeasureClear" class="hud-btn hud-btn-danger-ghost hud-btn-xs" type="button" disabled>清空</button>
+                </div>
+            </div>
+        </section>
 
         <!-- 高清导图悬浮 Popover -->
         <section id="exportPopover" class="hud-glass dock-popover" aria-label="高清导图设置" style="display: none;">
@@ -204,21 +230,22 @@
             <div class="popover-body">
                 <div class="shortcut-grid">
                     <div class="shortcut-row"><span class="kbd-group"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span><span>暗夜航图 / 浅色矢量 / 卫星影像</span></div>
+                    <div class="shortcut-row"><kbd>M</kbd><span>开启 / 关闭 WGS84 测地线测距尺</span></div>
                     <div class="shortcut-row"><kbd>[</kbd><span>折叠 / 展开右侧情报工作台</span></div>
                     <div class="shortcut-row"><kbd>/</kbd><span>聚焦实时态势搜索框</span></div>
                     <div class="shortcut-row"><kbd>R</kbd><span>强制重新拉取在线航警</span></div>
                     <div class="shortcut-row"><kbd>L</kbd><span>展开 / 收起底部终端日志</span></div>
-                    <div class="shortcut-row"><kbd>Esc</kbd><span>关闭浮层 / 取消框选</span></div>
+                    <div class="shortcut-row"><kbd>Esc</kbd><span>结束测距选点 / 关闭浮层</span></div>
                 </div>
                 <div class="help-divider"></div>
                 <div class="help-legend">
-                    <div class="legend-item"><span class="legend-line legend-solid"></span><span>航空 NOTAM（FAA / DINS 实线）</span></div>
+                    <div class="legend-item"><span class="legend-line legend-solid"></span><span>航空 NOTAM（DAIP / FAA 实线 · 多边形/圆/扇形）</span></div>
                     <div class="legend-item"><span class="legend-line legend-dashdot"></span><span>海事航行警告（MSA / MSI 点划线）</span></div>
                     <div class="legend-item"><span class="legend-line legend-dashed"></span><span>历史归档落区（虚线）</span></div>
                 </div>
                 <div class="help-divider"></div>
                 <div class="help-links">
-                    <a href="https://notams.aim.faa.gov/notamSearch/" target="_blank" rel="noopener">FAA NOTAM Search</a>
+                    <a href="https://www.daip.jcs.mil/daip/mobile/index" target="_blank" rel="noopener">DAIP NOTAM 实时源</a>
                     <a href="https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF" target="_blank" rel="noopener">中国海事局航行警告</a>
                     <a href="https://github.com/FallingFengre/notams" target="_blank" rel="noopener">GitHub 开源仓库</a>
                     <a href="https://www.bilibili.com/opus/1005673245294198789" target="_blank" rel="noopener">原理与使用指南</a>
@@ -302,8 +329,8 @@
                         <div id="liveFilterBar" class="filter-pills">
                             <button type="button" class="filter-pill active" data-filter="all">全部</button>
                             <button type="button" class="filter-pill" data-filter="active">生效·待发</button>
-                            <button type="button" class="filter-pill" data-filter="faa">FAA 航警</button>
-                            <button type="button" class="filter-pill" data-filter="msa">海事 MSA</button>
+                            <button type="button" class="filter-pill" data-filter="aero" title="全球重点飞行情报区航空 NOTAM (DAIP / FAA)">航空 NOTAM</button>
+                            <button type="button" class="filter-pill" data-filter="msa" title="中国海事局近海火箭发射航行警告">海事 MSA</button>
                         </div>
                         <div class="batch-eye-group">
                             <button id="btnShowAllAuto" class="mini-action-btn" type="button" title="显示全部实时落区">全显</button>
@@ -324,14 +351,14 @@
                 <div id="notamList" class="inspector-scroll-list">
                     <div class="empty-state">
                         <div class="empty-state-title">正在同步实时航警态势</div>
-                        <div class="empty-state-sub">您可随时浏览底图或切换至「手动绘区」解析报文</div>
+                        <div class="empty-state-sub">纯 HTTP 直连全球情报区 (DAIP) 与中国海事局 (MSA)</div>
                     </div>
                 </div>
             </div>
 
             <!-- Tab 2：历史归档 -->
             <div id="tabPanelArchive" class="inspector-panel" role="tabpanel" style="display: none;">
-                <div class="panel-form-card">
+                <div class="panel-form-card" id="archiveFormCard">
                     <div class="hud-field">
                         <div class="field-label-row">
                             <label>检索基准日期</label>
@@ -400,7 +427,7 @@
                 <div id="archiveListContainer" class="inspector-scroll-list">
                     <div class="empty-state">
                         <div class="empty-state-title">尚未加载历史航警</div>
-                        <div class="empty-state-sub">选择上方日期与情报区，一键回溯历史火箭残骸落区</div>
+                        <div class="empty-state-sub">选择上方日期与情报区，回溯已归档火箭残骸落区</div>
                     </div>
                 </div>
             </div>
@@ -411,17 +438,20 @@
                     <div class="hud-field">
                         <div class="field-label-row">
                             <label for="warningInput">粘贴航警报文或坐标串</label>
-                            <span class="field-hint">ICAO / 海事局 / 度分秒自适应</span>
+                            <span class="field-hint">多边形 / 圆 / 扇形 / 弧 / 海事自适应</span>
                         </div>
-                        <div class="preset-pills-row">
+                        <div class="preset-pills-row preset-pills-row-3">
                             <button id="btnPresetSingle" class="preset-pill" type="button" title="填入标准单落区 ICAO NOTAM 示例并自动解析">
-                                ✦ 示例1：单落区标准 NOTAM
+                                ✦ 单落区 NOTAM
                             </button>
                             <button id="btnPresetMulti" class="preset-pill" type="button" title="填入跨区域双落区复杂 NOTAM 示例并自动解析">
-                                ✦ 示例2：跨区多落区 NOTAM
+                                ✦ 跨区双落区
+                            </button>
+                            <button id="btnPresetCircle" class="preset-pill" type="button" title="填入圆心+半径禁航落区 NOTAM 示例并自动绘制">
+                                ✦ 圆形禁航区
                             </button>
                         </div>
-                        <textarea id="warningInput" class="hud-textarea mono-num" rows="4" placeholder="粘贴完整 ICAO NOTAM（自动提取编号/高度/窗口/多区域）、中国海事局航警（如 19-14.25N/112-28.12E）或连续坐标串..."></textarea>
+                        <textarea id="warningInput" class="hud-textarea mono-num" rows="4" placeholder="粘贴完整 ICAO NOTAM（支持多边形、CENTERED AT ... WITH RADIUS OF 20KM 圆形、扇形、圆弧）、中国海事局航警或连续坐标串..."></textarea>
                     </div>
 
                     <div class="manual-submit-row">
@@ -439,7 +469,7 @@
                 <div id="manualListContainer" class="inspector-scroll-list">
                     <div class="empty-state">
                         <div class="empty-state-title">暂无手动绘区</div>
-                        <div class="empty-state-sub">点击上方示例胶囊体验智能解析，支持跨 180° 日界线与自交几何修复</div>
+                        <div class="empty-state-sub">点击上方示例胶囊体验多边形/圆形落区解析，支持跨 180° 日界线连续渲染</div>
                     </div>
                 </div>
             </div>
@@ -449,9 +479,11 @@
         <div id="toastContainer" class="toast-container" aria-live="polite"></div>
     </div>
 
+    <script src="statics/geographiclib/geographiclib-geodesic.min.js"></script>
     <script src="statics/leaflet/leaflet-image.js"></script>
     <script src="scripts/notification.js"></script>
     <script src="scripts/scripts.js"></script>
+    <script src="scripts/measureGeodesic.js"></script>
     <script src="scripts/dataFetching.js"></script>
     <script src="scripts/sidebar.js"></script>
     <script src="scripts/archiveSearch.js"></script>

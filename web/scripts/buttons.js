@@ -231,6 +231,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 showNotification('已取消框选区域', 'info');
                 return;
             }
+            if (!inEditable && window.HudRuler && window.HudRuler.handleEscape()) {
+                return;
+            }
             closeAllPopovers();
             if (logPanelExpanded) toggleLogPanel(false);
             if (inEditable && e.target?.blur) e.target.blur();
@@ -248,6 +251,9 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (e.key === '3') {
             setBasemapMode('satellite');
             showNotification('已切换至：高清卫星影像', 'info', 1400);
+        } else if (e.key === 'm' || e.key === 'M') {
+            e.preventDefault();
+            if (window.HudRuler) window.HudRuler.toggle();
         } else if (e.key === '[') {
             e.preventDefault();
             toggleInspectorDrawer();

@@ -160,7 +160,7 @@ function buildLiveClusters() {
             if (idx === undefined) continue;
 
             const rawMsg = dict.RAWMESSAGE?.[idx] || '';
-            const source = dict.SOURCE?.[idx] || 'FNS_NOTAM';
+            const source = dict.SOURCE?.[idx] || 'DAIP';
             const timeStr = dict.TIME?.[idx] || '';
             const altitude = dict.ALTITUDE?.[idx] || '0';
             const poly = polygonAuto[idx];
@@ -173,7 +173,7 @@ function buildLiveClusters() {
             if (liveFilterMode === 'active' && !['active', 'soon', 'upcoming'].includes(winState.state)) {
                 continue;
             }
-            if (liveFilterMode === 'faa' && !['FNS_NOTAM', 'DINS', 'ICAO_NOTAM'].includes(source)) {
+            if ((liveFilterMode === 'aero' || liveFilterMode === 'faa') && !['DAIP', 'FNS_NOTAM', 'DINS', 'ICAO_NOTAM'].includes(source)) {
                 continue;
             }
             if (liveFilterMode === 'msa' && !['MSA_NAV', 'MSI_NAV'].includes(source)) {
@@ -199,6 +199,7 @@ function buildLiveClusters() {
                 areaKm2: meta?.areaKm2 || 0,
                 lengthKm: meta?.lengthKm || 0,
                 widthKm: meta?.widthKm || 0,
+                envelopeLabel: meta?.envelopeLabel || `${meta?.lengthKm || 0}×${meta?.widthKm || 0}km`,
                 centroid: meta?.centroid || null,
                 visible: visibleState[idx] !== false,
             });
@@ -358,20 +359,13 @@ function updateSidebar() {
 
     if (!dict || totalLive === 0) {
         renderMiniTimeline([]);
-        const kernelHint = runtimeState && runtimeState.kernelMissing
-            ? `<div style="margin-top:10px; display:flex; gap:6px; justify-content:center;">
-                   <button type="button" class="hud-btn hud-btn-secondary hud-btn-xs" onclick="triggerKernelSetup()">一键下载浏览器内核</button>
-                   <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">去手动绘区 →</button>
-               </div>`
-            : `<div style="margin-top:10px;">
-                   <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">体验手动绘区智能解析 →</button>
-               </div>`;
-
         container.innerHTML = `
             <div class="empty-state">
                 <div class="empty-state-title">${isSyncingLive ? '正在同步实时航警态势...' : '当前暂无活跃航警落区'}</div>
-                <div class="empty-state-sub">${runtimeState && runtimeState.kernelMissing ? '尚未安装 Camoufox 内核，离线手动绘区仍可直接使用' : '可点击左上角刷新按钮同步，或切换至「历史归档 / 手动绘区」'}</div>
-                ${kernelHint}
+                <div class="empty-state-sub">${isSyncingLive ? '纯 HTTP 直连全球飞行情报区 (DAIP) 与中国海事局 (MSA)' : '可点击左上角刷新按钮同步，或切换至「手动绘区」解析报文'}</div>
+                <div style="margin-top:10px;">
+                    <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">体验手动绘区智能解析 →</button>
+                </div>
             </div>
         `;
         return;
@@ -419,7 +413,7 @@ function updateSidebar() {
                             <span class="metric-sep">·</span>
                             <span class="metric-chip">${AeroGeo.formatArea(z.areaKm2)}</span>
                             <span class="metric-sep">·</span>
-                            <span class="metric-chip">${z.lengthKm}×${z.widthKm}km</span>
+                            <span class="metric-chip">${escapeHtmlSafe(z.envelopeLabel || `${z.lengthKm}×${z.widthKm}km`)}</span>
                         </div>
                     </div>
                     <div class="zone-actions">

@@ -1,25 +1,17 @@
 """从 notams.faa.gov DINS 历史网页接口爬取航警（无 pandas/numpy 纯标准库整理）。"""
 
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict
 
 import requests
 from bs4 import BeautifulSoup
 
-from service.fetch.FNS_NOTAM_SEARCH import (
-    _extract_coordinate_groups,
-    finalize_notam_records,
-)
+from service.area_geometry import parse_areas
+from service.fetch.aviation_parser import has_unlimited_ceiling, is_relevant, records_to_columns
 from service.paths import get_cache_path
 
 
 def dinsQueryWeb(icao_codes: str) -> Dict[str, Any]:
-    def remove_ctrl(text: str) -> str:
-        return re.sub(r'[\r\n\[\]...]+', ' ', text)
-
-    def remove_compact(text: str) -> str:
-        return re.sub(r'[\s+\r\n\[\]...]+', '', text)
-
     form_url = "https://www.notams.faa.gov/dinsQueryWeb/queryRetrievalMapAction.do"
 
     headers = {
@@ -49,6 +41,7 @@ def dinsQueryWeb(icao_codes: str) -> Dict[str, Any]:
         return {
             "CODE": [],
             "COORDINATES": [],
+            "GEOMETRY": [],
             "TIME": [],
             "TRANSID": [],
             "RAWMESSAGE": [],
@@ -66,45 +59,34 @@ def dinsQueryWeb(icao_codes: str) -> Dict[str, Any]:
     soup = BeautifulSoup(response.text, 'html.parser')
     td_elements = soup.find_all('td', class_='textBlack12', valign='top')
 
-    rows: List[Tuple[str, str, str, int, str]] = []
-    parsed_count = 0
+    records = []
+    seen_coordinates = set()
     time_pattern = r"\d{2} [A-Z]{3} \d{2}:\d{2} \d{4} UNTIL \d{2} [A-Z]{3} \d{2}:\d{2} \d{4}"
 
     for td in td_elements:
         pre_tag = td.find('pre')
         if not pre_tag:
             continue
-        raw_message = pre_tag.get_text(strip=True)
-        text_content = remove_ctrl(raw_message)
-        if "A TEMPORARY" in text_content or "AEROSPACE" in text_content:
-            compact = remove_compact(text_content)
-            coordinate_groups = _extract_coordinate_groups(compact)
+        raw = pre_tag.get_text()
+        text_content = re.sub(r'[\r\n\[\]...]+', ' ', raw)
+        if is_relevant(raw) and has_unlimited_ceiling(raw):
+            areas = parse_areas(raw)
             time_info = re.search(time_pattern, text_content)
             time_result = time_info.group() if time_info else "00 JAN 00:00 0000 UNTIL 00 JAN 00:00 0000"
             current_text = text_content.split('-', 1)
             code = current_text[0].strip() if current_text else "UNKNOWN"
-            for i, group in enumerate(coordinate_groups):
-                coordinates_result = '-'.join(group)
-                area_code = f"{code}_AREA{i + 1}" if len(coordinate_groups) > 1 else code
-                parsed_count += 1
-                rows.append((area_code, coordinates_result, time_result, parsed_count, raw_message))
-
-    by_code = finalize_notam_records(
-        rows,
-        source="DINS",
-        sort_by_transid=True,
-        dedup_by="CODE",
-    )
-    dedup_rows = list(zip(
-        by_code["CODE"],
-        by_code["COORDINATES"],
-        by_code["TIME"],
-        by_code["TRANSID"],
-        by_code["RAWMESSAGE"],
-    ))
-    return finalize_notam_records(
-        dedup_rows,
-        source="DINS",
-        sort_by_transid=False,
-        dedup_by="COORDINATES",
-    )
+            for i, area in enumerate(areas, 1):
+                coordinates = area['coordinates']
+                if coordinates in seen_coordinates:
+                    continue
+                seen_coordinates.add(coordinates)
+                area_code = f'{code}_AREA{i}' if len(areas) > 1 else code
+                records.append({
+                    'CODE': area_code,
+                    'COORDINATES': coordinates,
+                    'GEOMETRY': area,
+                    'TIME': time_result,
+                    'TRANSID': code,
+                    'RAWMESSAGE': raw,
+                })
+    return records_to_columns(records, 'DINS')

@@ -1,0 +1,243 @@
+"""Unit tests for shared NOTAM geometry (polygon/circle/sector/arc), aviation parser, DAIP mapper, and PEM paths."""
+
+import ast
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import config
+from service import paths
+from service.area_geometry import parse_areas
+from service.fetch import daip, faa_browser
+from service.fetch.FNS_NOTAM_SEARCH import parse_current_notams
+from service.fetch.aviation_parser import has_unlimited_ceiling, is_relevant, parse_aviation_records
+from service.server import app
+
+
+class TestAreaGeometryAndAviationParser(unittest.TestCase):
+    def test_circle_english_and_chinese_units(self):
+        areas = parse_areas(
+            "E) DANGER AREA WITHIN A CIRCLE CENTERED AT N210800E1124100 WITH RADIUS OF 20KM."
+        )
+        self.assertEqual(len(areas), 1)
+        self.assertEqual(areas[0]["type"], "circle")
+        self.assertAlmostEqual(areas[0]["center"][0], 21 + 8 / 60)
+        self.assertAlmostEqual(areas[0]["center"][1], 112 + 41 / 60)
+        self.assertEqual(areas[0]["radiusMeters"], 20_000)
+        self.assertEqual(len(areas[0]["coordinates"].split("-")), 72)
+
+        zh_areas = parse_areas("琼航警：以 19-30.00N/111-15.00E 为中心，10海里为半径的圆水域内有火箭残骸坠落")
+        self.assertEqual(len(zh_areas), 1)
+        self.assertEqual(zh_areas[0]["type"], "circle")
+        self.assertAlmostEqual(zh_areas[0]["center"][0], 19.5)
+        self.assertAlmostEqual(zh_areas[0]["center"][1], 111.25)
+        self.assertEqual(zh_areas[0]["radiusMeters"], 18_520)
+
+    def test_manual_dms_input_and_separate_areas(self):
+        areas = parse_areas(
+            "AREA A: N390000E1000000-N391000E1000000-N391000E1010000 "
+            "AREA B: N400000E1000000-N401000E1000000-N401000E1010000"
+        )
+        self.assertEqual(len(areas), 2)
+        self.assertTrue(all(area["type"] == "polygon" for area in areas))
+        self.assertEqual(areas[0]["points"][0], (39, 100))
+
+    def test_unlimited_altitude_is_required_and_q_line_is_supported(self):
+        self.assertTrue(has_unlimited_ceiling("G) SFC-UNL"))
+        self.assertTrue(has_unlimited_ceiling("Q) ZGZU/QWMLW/IV/BO/W/000/999/2108N11240E011"))
+        self.assertFalse(has_unlimited_ceiling("Q) ZGZU/QWMLW/IV/BO/W/000/200/2108N11240E011"))
+        self.assertTrue(is_relevant("AEROSPACE FLIGHT ACTIVITY"))
+
+    def test_parser_filters_finite_height_notams(self):
+        message = (
+            "A0001/26 NOTAMN\nQ) ZGZU/QWMLW/IV/BO/W/000/200/2108N11240E011\n"
+            "E) CHINA ROCKET LAUNCH AREA N390000E1000000-N391000E1000000-"
+            "N391000E1010000\nG) SFC-UNL"
+        )
+        records = list(parse_aviation_records({"ZGZU": [{"Message": message}]}))
+        self.assertEqual(records, [])
+
+    def test_decimal_seconds_and_legacy_manual_formats(self):
+        for text in (
+            "120000.50N0100000.30E - 121000.25N0100000.30E - 121000.25N0101000.30E",
+            "19-14.25N/112-28.12E、19-15.43N/112-56.63E、18-21.26N/112-59.02E",
+            "N1200E01000-N1210E01000-N1210E01010",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(parse_areas(text)[0]["points"]), 3)
+        self.assertAlmostEqual(parse_areas(text)[0]["points"][0][0], 12)
+        self.assertEqual(parse_areas("Q) AAAA/QWMLW/IV/BO/W/000/999/1200N01000E010"), [])
+
+    def test_explicit_sector_and_arc(self):
+        (sector,) = parse_areas(
+            "PART OF A CIRCLE CENTERED AT N100000E0100000 RADIUS OF 10KM "
+            "FROM 20 DEGREES TO 80 DEGREES CLOCKWISE"
+        )
+        self.assertEqual((sector["type"], sector["startBearing"], sector["endBearing"]), ("sector", 20, 80))
+
+        (arc,) = parse_areas(
+            "N000000E0000000-N001000E0000000 CLOCKWISE VIA A 10NM ARC "
+            "CENTERED ON N000000E0000000 TO N000000E0001000"
+        )
+        self.assertEqual(arc["type"], "arcPath")
+        self.assertGreater(len(arc["points"]), 3)
+
+    def test_routes_share_geometry_across_fetch_archive_parse_manual_and_parse_areas(self):
+        raw = (
+            "Q) ZGZU/QWMLW/IV/BO/W/120/999/0000N00000E010\n"
+            "E) CHINA ROCKET LAUNCH WITHIN 2.5NM RADIUS OF N120000E0100000"
+        )
+        notices = {
+            "ZGZU": [
+                {
+                    "Number": "A0001/26",
+                    "transactionID": "101",
+                    "Message": raw,
+                    "startDate": "01/01/2026 0000",
+                    "endDate": "01/01/2026 1200",
+                }
+            ]
+        }
+        data = parse_current_notams(notices, "DAIP")
+        with (
+            patch.multiple(
+                config,
+                FETCH_DINS=False,
+                FETCH_FNS=False,
+                FETCH_DAIP=True,
+                FETCH_MSI=False,
+                FETCH_MSA=False,
+                EXCLUDE_RECTS=[],
+            ),
+            patch("service.server.daip_current_notams", return_value=data),
+            patch("service.fetch.FNS_NOTAM_ARCHIVE_SEARCH.fetch", return_value=notices),
+        ):
+            client = app.test_client()
+            current = client.get("/fetch").get_json()
+            archive = client.post("/fetch_archive", json={"date": "2026-01-01", "region": "ZGZU"}).get_json()
+            manual_legacy = client.post("/parse_areas", json={"text": raw.replace("120/999", "120/200")}).get_json()
+            manual_hud = client.post("/api/parse_manual", json={"raw": raw}).get_json()
+
+        self.assertEqual(current["GEOMETRY"], manual_legacy["areas"])
+        self.assertEqual(archive["GEOMETRY"], manual_legacy["areas"])
+        self.assertEqual(manual_hud["GEOMETRY"], manual_legacy["areas"])
+        self.assertEqual(manual_hud["items"][0]["geometry_type"], "circle")
+        self.assertEqual(manual_hud["items"][0]["radius_meters"], 4630)
+        self.assertEqual(current["TIME"], ["01 JAN 00:00 2026 UNTIL 01 JAN 12:00 2026"])
+        self.assertEqual(current["CODE"], archive["CODE"])
+        self.assertEqual(current["GEOMETRY"][0]["radiusMeters"], 4630)
+
+
+class TestDaipMappingPemPathsAndCamoufoxCompat(unittest.TestCase):
+    def test_daip_map_notices_and_dates(self):
+        payload = {
+            "error": False,
+            "group": [
+                {
+                    "name": "ZJSA",
+                    "notams": [
+                        {
+                            "list": [
+                                {
+                                    "key": "TX9001",
+                                    "idshow": "A2501/26",
+                                    "rawtext": (
+                                        "A2501/26 NOTAMN\n"
+                                        "Q) ZJSA/QWMLW/IV/BO/W/000/999/1910N11230E035\n"
+                                        "A) ZJSA B) 2611300400 C) 2611300800\n"
+                                        "E) AEROSPACE FLIGHT ACTIVITY WI: "
+                                        "N192000E1121000-N192000E1125000-N185000E1125000-N185000E1121000\n"
+                                        "F) SFC G) UNL"
+                                    ),
+                                    "text": "",
+                                },
+                                {
+                                    "key": "TX9002",
+                                    "idshow": "A2502/26",
+                                    "rawtext": "A2502/26 NOTAMN\nE) RWY 08/26 CLSD FOR MAINT",
+                                    "text": "",
+                                },
+                            ]
+                        }
+                    ],
+                },
+                {"name": "RPHI", "notams": []},
+            ],
+        }
+        mapped = daip._map_notices(payload, ["ZJSA", "RPHI"])
+        self.assertEqual(len(mapped), 1)
+        self.assertEqual(mapped[0]["Number"], "A2501/26")
+        self.assertEqual(mapped[0]["startDate"], "11/30/2026 0400")
+        self.assertEqual(mapped[0]["endDate"], "11/30/2026 0800")
+        self.assertEqual(mapped[0]["transactionID"], "TX9001")
+
+        parsed = parse_current_notams({"DAIP": mapped}, "DAIP")
+        self.assertEqual(parsed["CODE"], ["A2501/26"])
+        self.assertEqual(parsed["SOURCE"], ["DAIP"])
+        self.assertEqual(parsed["GEOMETRY"][0]["type"], "polygon")
+
+        with self.assertRaises(ValueError):
+            daip._map_notices(payload, ["ZJSA", "RPHI", "KZAK"])
+
+    def test_dod_root_ca_pem_resource_path_source_and_frozen_meipass(self):
+        src_pem = paths.get_resource_path("service/fetch/dod-root-ca-6.pem", frozen_override=False)
+        self.assertTrue(src_pem.is_file())
+        self.assertIn("BEGIN CERTIFICATE", src_pem.read_text(encoding="utf-8"))
+        self.assertEqual(daip.get_ca_bundle_path().resolve(), src_pem.resolve())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass = Path(tmp) / "meipass_bundle"
+            pem_dst = meipass / "service" / "fetch" / "dod-root-ca-6.pem"
+            pem_dst.parent.mkdir(parents=True, exist_ok=True)
+            pem_dst.write_text(src_pem.read_text(encoding="utf-8"), encoding="utf-8")
+
+            resolved = paths.get_resource_path(
+                "service/fetch/dod-root-ca-6.pem",
+                frozen_override=True,
+                meipass_override=meipass,
+            )
+            self.assertEqual(resolved, pem_dst.resolve())
+
+            # Also verify macOS .app Resources fallback if exe dir is Contents/MacOS
+            app_macos = Path(tmp) / "NOTAMS.app" / "Contents" / "MacOS"
+            app_res_pem = Path(tmp) / "NOTAMS.app" / "Contents" / "Resources" / "service" / "fetch" / "dod-root-ca-6.pem"
+            app_macos.mkdir(parents=True, exist_ok=True)
+            app_res_pem.parent.mkdir(parents=True, exist_ok=True)
+            app_res_pem.write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", encoding="utf-8")
+
+            with patch.object(paths.sys, "_MEIPASS", None, create=True):
+                resolved_res = paths.get_resource_path(
+                    "service/fetch/dod-root-ca-6.pem",
+                    frozen_override=True,
+                    exec_path_override=app_macos / "notams",
+                )
+            self.assertEqual(resolved_res, app_res_pem.resolve())
+
+    def test_legacy_config_icao_upgrade_and_custom_preservation(self):
+        legacy_32 = (
+            "ZBPE ZGZU ZHWH ZJSA ZLHW ZPKM ZSHA ZWUQ ZYSH VVTS WSJC WIIF YMMM WMFC "
+            "RPHI AYPM AGGG ANAU NFFF KZAK VYYF VCCF VOMF WAAF RJJJ RCAA YBBB VVGL "
+            "VVHN VVHM RCSP WIIF"
+        )
+        self.assertEqual(config.resolve_icao_codes(legacy_32), config.ICAO_CODES_DEFAULT)
+        self.assertEqual(config.resolve_icao_codes(""), config.ICAO_CODES_DEFAULT)
+        self.assertEqual(config.resolve_icao_codes("ZJSA, RPHI"), "ZJSA RPHI")
+
+    def test_faa_browser_camoufox_059_compat_and_lightweight_mode(self):
+        faa_path = paths.get_project_root() / "service" / "fetch" / "faa_browser.py"
+        tree = ast.parse(faa_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "camoufox.addons":
+                imported_names = {alias.name for alias in node.names}
+                self.assertNotIn("maybe_download_addons", imported_names)
+
+        with patch("service.fetch.faa_browser.importlib.util.find_spec", return_value=None):
+            st = faa_browser.check_camoufox_status()
+            self.assertFalse(st["package_installed"])
+            self.assertTrue(st["lightweight_mode"])
+            self.assertIsNone(st["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

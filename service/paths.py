@@ -66,6 +66,31 @@ def get_icon_path() -> Path:
     return get_bundle_dir() / "icon.ico"
 
 
+def get_resource_path(
+    relative_path: str | Path,
+    *,
+    frozen_override: Optional[bool] = None,
+    meipass_override: Optional[str | Path] = None,
+    exec_path_override: Optional[str | Path] = None,
+) -> Path:
+    """Resolve a bundled read-only resource (e.g. CA PEM) in source and PyInstaller _MEIPASS."""
+    rel = Path(str(relative_path).replace("\\", "/"))
+    base = get_bundle_dir(
+        frozen_override=frozen_override,
+        meipass_override=meipass_override,
+        exec_path_override=exec_path_override,
+    )
+    candidate = base / rel
+    if candidate.exists():
+        return candidate
+    if is_frozen(frozen_override):
+        for alt_base in (base / "_internal", base.parent / "Resources", base.parent / "Frameworks"):
+            alt = alt_base / rel
+            if alt.exists():
+                return alt
+    return candidate
+
+
 def _is_restricted_install_path(
     path: Path,
     platform_name: str,

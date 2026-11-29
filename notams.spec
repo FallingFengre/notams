@@ -1,5 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller --onedir specification for NOTAMS Tactical Console."""
+"""Cross-platform PyInstaller --onedir specification for NOTAMS Tactical Console.
+
+Defaults to the lightweight pure-HTTP (DAIP + MSA) desktop bundle without
+Playwright/Camoufox (~20-35 MB .dmg). Set NOTAMS_WITH_CAMOUFOX=1 (or pass
+`--with-camoufox` to scripts/build_desktop.py) to bundle the heavy archive browser driver.
+"""
 
 import os
 import shutil
@@ -17,10 +22,11 @@ from PyInstaller.utils.hooks import (
 project_root = Path(SPECPATH).resolve()
 is_macos = sys.platform == "darwin"
 is_windows = sys.platform == "win32"
+with_camoufox = os.environ.get("NOTAMS_WITH_CAMOUFOX", "0") == "1"
 
 
 def _prepare_macos_icns(ico_path: Path, build_root: Path) -> str | None:
-    """Generate a multi-resolution macOS .icns from icon.ico via Pillow/sips + iconutil."""
+    """Generate a multi-resolution macOS .icns from icon.ico via Pillow + iconutil."""
     if not ico_path.exists():
         return None
     iconutil = shutil.which("iconutil")
@@ -66,13 +72,17 @@ datas = [
     (str(project_root / "web"), "web"),
     (str(project_root / "icon.ico"), "."),
     (str(project_root / "config.ini"), "."),
+    (str(project_root / "service" / "fetch" / "dod-root-ca-6.pem"), "service/fetch"),
 ]
 binaries = []
 hiddenimports = [
     "service",
     "service.paths",
+    "service.area_geometry",
     "service.notam",
     "service.server",
+    "service.fetch.aviation_parser",
+    "service.fetch.daip",
     "service.fetch.faa_browser",
     "service.fetch.FNS_NOTAM_SEARCH",
     "service.fetch.FNS_NOTAM_ARCHIVE_SEARCH",
@@ -81,8 +91,11 @@ hiddenimports = [
     "service.fetch.dinsQueryWeb",
 ]
 
-# Collect core runtime assets, C-extensions, Playwright driver & Camoufox metadata
-for pkg in ("shapely", "playwright", "camoufox", "browserforge", "language_tags", "certifi"):
+core_pkgs = ["shapely", "certifi"]
+if with_camoufox:
+    core_pkgs.extend(["playwright", "camoufox", "browserforge", "language_tags"])
+
+for pkg in core_pkgs:
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -142,7 +155,7 @@ if is_macos:
         except Exception:
             pass
 
-# Exclude heavy data-science/GUI toolkits not needed by runtime
+# Exclude heavy data-science/GUI toolkits & browser drivers (unless NOTAMS_WITH_CAMOUFOX=1)
 excludes = [
     "pandas",
     "scipy",
@@ -155,6 +168,16 @@ excludes = [
     "PyQt6",
     "tkinter" if is_macos else "_unused_exclude_placeholder",
 ]
+if not with_camoufox:
+    excludes.extend([
+        "playwright",
+        "camoufox",
+        "browserforge",
+        "language_tags",
+        "inquirer",
+        "rich_click",
+        "orjson",
+    ])
 
 a = Analysis(
     [str(project_root / "main.py")],
@@ -220,8 +243,8 @@ if is_macos:
         info_plist={
             "CFBundleName": "NOTAMS",
             "CFBundleDisplayName": "NOTAMS 航图态势台",
-            "CFBundleShortVersionString": "2.0.0",
-            "CFBundleVersion": "2.0.0",
+            "CFBundleShortVersionString": "2.1.0",
+            "CFBundleVersion": "2.1.0",
             "NSHighResolutionCapable": True,
             "NSAppTransportSecurity": {
                 "NSAllowsArbitraryLoads": True,

@@ -277,6 +277,8 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
         self.assertIn(body["mode"], ("source", "frozen"))
         self.assertIn("camoufox", body)
         self.assertIn("ready", body["camoufox"])
+        self.assertTrue(body["ca_bundle_exists"])
+        self.assertIn("DAIP", body["realtime_sources"])
         self.assertTrue(body["config_path"].endswith("config.ini"))
 
     def test_parse_manual_multi_area_icao(self):
@@ -344,6 +346,9 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
         self.assertIn("telemetryPill", html)
         self.assertIn("commandDock", html)
         self.assertIn("inspectorDrawer", html)
+        self.assertIn("btnToggleMeasure", html)
+        self.assertIn("measureHudPanel", html)
+        self.assertNotIn("btnInstallKernel", html)
         self.assertNotIn("loadingModal", html)
 
         r_ph = self.client.get("/placeholder")
@@ -353,8 +358,10 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
         for asset in (
             "/statics/styles.css",
             "/statics/leaflet/leaflet-image.js",
+            "/statics/geographiclib/geographiclib-geodesic.min.js",
             "/scripts/notification.js",
             "/scripts/scripts.js",
+            "/scripts/measureGeodesic.js",
             "/scripts/dataFetching.js",
             "/scripts/sidebar.js",
             "/scripts/archiveSearch.js",

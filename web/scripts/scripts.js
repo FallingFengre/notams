@@ -197,6 +197,124 @@ function getActiveExportBg() {
 }
 
 // ==========================================================================
+// Multi-World Antimeridian Continuity Helpers (worldLayers)
+// ==========================================================================
+
+function longitudeNear(lng, reference) {
+    return lng + 360 * Math.round((reference - lng) / 360);
+}
+
+function continuousPoints(points) {
+    if (!points || !points.length) return [];
+    let previous = L.latLng(points[0]).lng;
+    return points.map(value => {
+        const p = L.latLng(value);
+        previous = longitudeNear(p.lng, previous);
+        return L.latLng(p.lat, previous);
+    });
+}
+
+function repeatWorldLayer(owner, bounds, makeCopy) {
+    const copies = new Map();
+    owner._worldCopies = copies;
+
+    function update() {
+        if (!map || !map.hasLayer(owner)) return;
+        const view = map.getBounds().pad(0.08);
+        const west = Math.ceil((view.getWest() - bounds.getEast()) / 360);
+        const east = Math.floor((view.getEast() - bounds.getWest()) / 360);
+        for (const [world, copy] of copies) {
+            if (world < west || world > east) {
+                copy.remove();
+                copies.delete(world);
+            }
+        }
+        for (let world = west; world <= east; world++) {
+            if (!world || copies.has(world)) continue;
+            const copy = makeCopy(360 * world, owner.options);
+            copy.on('click', event => {
+                const popup = owner.getPopup && owner.getPopup();
+                if (popup) {
+                    if (!copy.getPopup()) {
+                        copy.bindPopup(popup.getContent(), popup.options);
+                    }
+                    copy.openPopup(event.latlng);
+                } else {
+                    owner.fire('click', { latlng: event.latlng, originalEvent: event.originalEvent });
+                }
+            });
+            copies.set(world, copy);
+            copy.addTo(map);
+            if (owner._baseStyle) {
+                requestAnimationFrame(() => {
+                    applySingleElementPattern(copy, owner._baseStyle.color, owner._baseStyle.kind, false);
+                });
+            }
+        }
+    }
+
+    owner.on('add', () => {
+        update();
+        map.on('move zoomend resize', update);
+    });
+    owner.on('remove', () => {
+        map.off('move zoomend resize', update);
+        copies.forEach(copy => copy.remove());
+        copies.clear();
+    });
+    for (const method of ['setStyle', 'bringToFront']) {
+        if (!owner[method]) continue;
+        const original = owner[method];
+        owner[method] = function (...args) {
+            original.apply(this, args);
+            copies.forEach(copy => copy[method] && copy[method](...args));
+            return this;
+        };
+    }
+    return owner;
+}
+
+function worldMarker(value, options) {
+    const p = L.latLng(value);
+    const marker = L.marker(p, options);
+    return repeatWorldLayer(
+        marker,
+        L.latLngBounds(p, p),
+        (offset, style) => L.marker([p.lat, p.lng + offset], style)
+    );
+}
+
+function worldCircle(value, options) {
+    const p = L.latLng(value);
+    const circle = L.circle(p, options);
+    const bounds = L.latLngBounds(p, p);
+    circle.on('add', () => bounds.extend(circle.getBounds()));
+    circle.snapVertices = [p];
+    return repeatWorldLayer(
+        circle,
+        bounds,
+        (offset, style) => L.circle([p.lat, p.lng + offset], style)
+    );
+}
+
+function worldPolygon(values, options, geometry) {
+    const points = continuousPoints(values);
+    const polygonLayer = L.polygon(points, options);
+    polygonLayer.snapVertices = geometry?.vertices
+        ? continuousPoints(geometry.vertices)
+        : geometry?.type === 'sector'
+            ? [points[0], points[1], points[points.length - 1]].filter(Boolean)
+            : geometry?.type === 'arcPath'
+                ? []
+                : points;
+    return repeatWorldLayer(
+        polygonLayer,
+        polygonLayer.getBounds(),
+        (offset, style) => L.polygon(points.map(p => [p.lat, p.lng + offset]), style)
+    );
+}
+
+// ==========================================================================
 // Aerospace Spherical Math & Telemetry Helpers (window.AeroGeo)
 // ==========================================================================
 
@@ -474,11 +592,113 @@ const AeroGeo = {
         if (qMatch) return qMatch[1];
         const aMatch = msg.match(/\bA\)\s*([A-Z]{4})\b/);
         if (aMatch) return aMatch[1];
-        const firKnown = msg.match(/\b(ZBPE|ZGZU|ZHWH|ZJSA|ZLHW|ZPKM|ZSHA|ZWUQ|ZYSH|VHHK|VVTS|RPHI|RJJJ|KZAK|VCCF|WIIF|YMMM|WMFC|AYPM|NFFF)\b/);
+        const firKnown = msg.match(/\b(AGGG|AYPM|DGAC|EGGX|FAJO|FIMM|KZAK|LPPO|MDCS|MKJK|MMFO|MMFR|MTEG|MUFH|NFFF|NTTT|NZZC|NZZO|RCAA|RCSP|RJJJ|RKRR|RPHI|SCIZ|SCTZ|SMPM|SOOO|TNCF|TTZP|VCCF|VECF|VHHK|VOMF|VVGL|VVHM|VVHN|VVTS|VYYF|WAAF|WIIF|WMFC|WSJC|YBBB|YMMM|ZBPE|ZGZU|ZHWH|ZJSA|ZLHW|ZPKM|ZSHA|ZWUQ|ZYSH)\b/);
         if (firKnown) return firKnown[1];
         const msaPref = String(code || '').match(/^([\u4e00-\u9fa5]{1,2})航警/);
         if (msaPref) return `${msaPref[1]}海事`;
         return '';
+    },
+
+    destinationPoint(latDeg, lonDeg, distanceMeters, bearingDeg) {
+        const lat = (latDeg * Math.PI) / 180;
+        const lon = (lonDeg * Math.PI) / 180;
+        const ang = distanceMeters / (EARTH_RADIUS_KM * 1000);
+        const brg = (bearingDeg * Math.PI) / 180;
+        const sinLat2 = Math.sin(lat) * Math.cos(ang) + Math.cos(lat) * Math.sin(ang) * Math.cos(brg);
+        const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+        const lon2 = lon + Math.atan2(
+            Math.sin(brg) * Math.sin(ang) * Math.cos(lat),
+            Math.cos(ang) - Math.sin(lat) * Math.sin(lat2)
+        );
+        return [(lat2 * 180) / Math.PI, (((lon2 * 180) / Math.PI + 180) % 360 + 360) % 360 - 180];
+    },
+
+    describeGeometry(geometry, coordStr = '', fallbackLatLngs = null) {
+        const gtype = geometry?.type || 'polygon';
+        const fmtNum = v => (v >= 10 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(2).replace(/\.?0+$/, ''));
+
+        if (gtype === 'circle' && Array.isArray(geometry.center) && geometry.radiusMeters > 0) {
+            const cLat = Number(geometry.center[0]);
+            const cLng = Number(geometry.center[1]);
+            const rMeters = Number(geometry.radiusMeters);
+            const rKm = rMeters / 1000;
+            const rNm = rMeters / 1852;
+            const ringPts = [];
+            for (let deg = 0; deg < 360; deg += 5) {
+                ringPts.push(this.destinationPoint(cLat, cLng, rMeters, deg));
+            }
+            const cont = continuousPoints(ringPts).map(p => [p.lat, p.lng]);
+            const diamKm = Math.max(1, Math.round(rKm * 2));
+            return {
+                geometryType: 'circle',
+                center: [cLat, cLng],
+                radiusMeters: rMeters,
+                latlngs: cont,
+                areaKm2: Math.PI * rKm * rKm,
+                lengthKm: diamKm,
+                widthKm: diamKm,
+                centroid: [cLat, cLng],
+                vertexCount: 1,
+                envelopeLabel: `R ${fmtNum(rKm)}km (${fmtNum(rNm)}NM)`,
+                shapeBadge: `圆形 R ${fmtNum(rKm)}km`,
+            };
+        }
+
+        let rawPts = fallbackLatLngs;
+        if ((!rawPts || rawPts.length < 3) && Array.isArray(geometry?.points) && geometry.points.length >= 3) {
+            rawPts = continuousPoints(geometry.points).map(p => [p.lat, p.lng]);
+        }
+        if (!rawPts || rawPts.length < 3) {
+            rawPts = parseCoordinatesToPoints(coordStr);
+        }
+        const metrics = this.computeMetrics(rawPts);
+
+        if (gtype === 'sector' && geometry.radiusMeters > 0) {
+            const rKm = Number(geometry.radiusMeters) / 1000;
+            const sBrg = Math.round(Number(geometry.startBearing || 0));
+            const eBrg = Math.round(Number(geometry.endBearing || 0));
+            return {
+                geometryType: 'sector',
+                center: geometry.center ? [Number(geometry.center[0]), Number(geometry.center[1])] : metrics.centroid,
+                radiusMeters: Number(geometry.radiusMeters),
+                latlngs: rawPts,
+                areaKm2: metrics.areaKm2,
+                lengthKm: metrics.lengthKm,
+                widthKm: metrics.widthKm,
+                centroid: metrics.centroid,
+                vertexCount: geometry.vertices ? geometry.vertices.length : rawPts.length,
+                envelopeLabel: `扇形 R ${fmtNum(rKm)}km · ${sBrg}°~${eBrg}°`,
+                shapeBadge: `扇形 ${sBrg}°~${eBrg}°`,
+            };
+        }
+
+        if (gtype === 'arcPath') {
+            return {
+                geometryType: 'arcPath',
+                center: geometry.center ? [Number(geometry.center[0]), Number(geometry.center[1])] : metrics.centroid,
+                radiusMeters: Number(geometry.radiusMeters || 0),
+                latlngs: rawPts,
+                areaKm2: metrics.areaKm2,
+                lengthKm: metrics.lengthKm,
+                widthKm: metrics.widthKm,
+                centroid: metrics.centroid,
+                vertexCount: geometry.vertices ? geometry.vertices.length : rawPts.length,
+                envelopeLabel: `弧形 · ${metrics.lengthKm}×${metrics.widthKm}km`,
+                shapeBadge: '圆弧边界',
+            };
+        }
+
+        return {
+            geometryType: 'polygon',
+            latlngs: rawPts,
+            areaKm2: metrics.areaKm2,
+            lengthKm: metrics.lengthKm,
+            widthKm: metrics.widthKm,
+            centroid: metrics.centroid,
+            vertexCount: metrics.vertexCount,
+            envelopeLabel: `${metrics.lengthKm}×${metrics.widthKm}km`,
+            shapeBadge: `${metrics.vertexCount} 顶点`,
+        };
     },
 
     parseUtcWindows(timeStr) {
@@ -678,16 +898,25 @@ const AeroGeo = {
         if (ring.length >= 3 && (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1])) {
             ring.push([ring[0][0], ring[0][1]]);
         }
+        const properties = {
+            code: meta.code || 'UNKNOWN',
+            source: meta.source || '',
+            fir: meta.fir || '',
+            geometry_type: meta.geometryType || 'polygon',
+            altitude: meta.altitude || '',
+            time_utc: meta.time || '',
+            area_km2: meta.areaKm2 ? Number(meta.areaKm2.toFixed(2)) : 0,
+        };
+        if (meta.center) {
+            properties.center_lat = Number(meta.center[0].toFixed(6));
+            properties.center_lng = Number(meta.center[1].toFixed(6));
+        }
+        if (meta.radiusMeters) {
+            properties.radius_meters = Number(meta.radiusMeters);
+        }
         const feature = {
             type: 'Feature',
-            properties: {
-                code: meta.code || 'UNKNOWN',
-                source: meta.source || '',
-                fir: meta.fir || '',
-                altitude: meta.altitude || '',
-                time_utc: meta.time || '',
-                area_km2: meta.areaKm2 ? Number(meta.areaKm2.toFixed(2)) : 0,
-            },
+            properties,
             geometry: {
                 type: 'Polygon',
                 coordinates: [ring],
@@ -757,9 +986,9 @@ function getOrCreateHatchUrl(hexColor, variant = 'aero') {
     return `url(#${id})`;
 }
 
-function applyPolygonTacticalPattern(poly, hexColor, sourceKind = 'aero', isHovered = false) {
-    if (!poly) return;
-    const pathEl = poly.getElement ? poly.getElement() : poly._path;
+function applySingleElementPattern(layer, hexColor, sourceKind = 'aero', isHovered = false) {
+    if (!layer) return;
+    const pathEl = layer.getElement ? layer.getElement() : layer._path;
     if (!pathEl) return;
     const variant = `${sourceKind}-${currentBasemapMode}`;
     const fillUrl = getOrCreateHatchUrl(hexColor, variant);
@@ -770,6 +999,14 @@ function applyPolygonTacticalPattern(poly, hexColor, sourceKind = 'aero', isHove
         : currentBasemapMode === 'light'
             ? 'none'
             : `drop-shadow(0 0 3px ${normalizeHex6(hexColor)}66)`;
+}
+
+function applyPolygonTacticalPattern(poly, hexColor, sourceKind = 'aero', isHovered = false) {
+    if (!poly) return;
+    applySingleElementPattern(poly, hexColor, sourceKind, isHovered);
+    if (poly._worldCopies) {
+        poly._worldCopies.forEach(copy => applySingleElementPattern(copy, hexColor, sourceKind, isHovered));
+    }
 }
 
 // ==========================================================================
@@ -931,6 +1168,9 @@ function setBasemapMode(mode, isInitial = false) {
         if (typeof updateSidebar === 'function') {
             updateSidebar();
         }
+        if (window.HudRuler && typeof window.HudRuler.refreshStyle === 'function') {
+            window.HudRuler.refreshStyle();
+        }
         rebuildTrajectoryGuides();
     }
 }
@@ -1029,7 +1269,7 @@ function siteInit() {
             iconAnchor: [14, 14],
             popupAnchor: [0, -14],
         });
-        const marker = L.marker([site.lat, site.lng], { icon }).bindPopup(buildSitePopupHtml(site, false), {
+        const marker = worldMarker([site.lat, site.lng], { icon }).bindPopup(buildSitePopupHtml(site, false), {
             className: 'hud-map-popup',
             maxWidth: 320,
         });
@@ -1048,7 +1288,7 @@ function siteInit() {
             iconAnchor: [14, 14],
             popupAnchor: [0, -14],
         });
-        const marker = L.marker([lz.lat, lz.lng], { icon }).bindPopup(buildSitePopupHtml(lz, true), {
+        const marker = worldMarker([lz.lat, lz.lng], { icon }).bindPopup(buildSitePopupHtml(lz, true), {
             className: 'hud-map-popup',
             maxWidth: 320,
         });
@@ -1085,7 +1325,7 @@ function initHainanSites() {
         </div>
     `;
 
-    hainanMergedMarker = L.marker([cLat, cLng], {
+    hainanMergedMarker = worldMarker([cLat, cLng], {
         icon: L.divIcon({
             className: 'aero-site-marker',
             html: createSiteSvgHtml('文昌发射场群', 'launch'),
@@ -1095,7 +1335,7 @@ function initHainanSites() {
         }),
     }).bindPopup(mergedPopup, { className: 'hud-map-popup', maxWidth: 330 });
 
-    const wcMarker = L.marker([wc.lat, wc.lng], {
+    const wcMarker = worldMarker([wc.lat, wc.lng], {
         icon: L.divIcon({
             className: 'aero-site-marker',
             html: createSiteSvgHtml(wc.shortName, 'launch'),
@@ -1105,7 +1345,7 @@ function initHainanSites() {
         }),
     }).bindPopup(buildSitePopupHtml(wc, false), { className: 'hud-map-popup', maxWidth: 320 });
 
-    const hncsMarker = L.marker([hncs.lat, hncs.lng], {
+    const hncsMarker = worldMarker([hncs.lat, hncs.lng], {
         icon: L.divIcon({
             className: 'aero-site-marker',
             html: createSiteSvgHtml(hncs.shortName, 'launch'),
@@ -1303,6 +1543,7 @@ function parseCoordinatesToPoints(coordStr) {
 
 function getSourceMeta(source) {
     const mapInfo = {
+        DAIP: { label: 'DAIP 航警', pillClass: 'src-daip', kind: 'aero', dashArray: null, url: 'https://www.daip.jcs.mil/daip/mobile/index' },
         FNS_NOTAM: { label: 'FAA 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
         DINS: { label: 'DINS 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
         ICAO_NOTAM: { label: 'ICAO 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: '' },
@@ -1311,7 +1552,7 @@ function getSourceMeta(source) {
         ARCHIVE: { label: '历史归档', pillClass: 'src-archive', kind: 'archive', dashArray: '6, 5', url: 'https://notams.aim.faa.gov/notamSearch/' },
         MANUAL: { label: '手动绘区', pillClass: 'src-manual', kind: 'aero', dashArray: null, url: '' },
     };
-    return mapInfo[source] || mapInfo.FNS_NOTAM;
+    return mapInfo[source] || mapInfo.DAIP;
 }
 
 function buildHudPopupHtml(meta, uid) {
@@ -1350,6 +1591,16 @@ function buildHudPopupHtml(meta, uid) {
         ? (srcMeta.kind === 'marine' ? 'SFC 海面' : '0 ~ INF 米')
         : meta.altitude.replace('米', 'm');
 
+    const envTitle = meta.geometryType === 'circle'
+        ? '圆心半径'
+        : meta.geometryType === 'sector'
+            ? '扇形参数'
+            : '包络尺度';
+    const envVal = meta.envelopeLabel || `${meta.lengthKm}×${meta.widthKm}km`;
+    const centerInfoHtml = meta.geometryType === 'circle' && Array.isArray(meta.center)
+        ? `<div class="hud-time-utc mono-num" style="margin-top:4px;">圆心坐标：${AeroGeo.formatDMS(meta.center[0], meta.center[1])}</div>`
+        : '';
+
     return `
         <div class="hud-popup-card">
             <div class="hud-popup-head">
@@ -1370,17 +1621,18 @@ function buildHudPopupHtml(meta, uid) {
                     <div class="hud-stat-val mono-num">${AeroGeo.formatArea(meta.areaKm2)}</div>
                 </div>
                 <div class="hud-stat-cell">
-                    <div class="hud-stat-label">包络尺度</div>
-                    <div class="hud-stat-val mono-num">${meta.lengthKm}×${meta.widthKm}km</div>
+                    <div class="hud-stat-label">${envTitle}</div>
+                    <div class="hud-stat-val mono-num">${escapeHtmlSafe(envVal)}</div>
                 </div>
             </div>
 
             <div class="hud-popup-section">
                 <div class="hud-sec-label">
                     <span>生效时间窗口 ${meta.fir ? `· FIR ${escapeHtmlSafe(meta.fir)}` : ''}</span>
-                    ${srcMeta.url ? `<a href="${srcMeta.url}" target="_blank" rel="noopener">数据源 ↗</a>` : `<span>${meta.vertexCount} 顶点</span>`}
+                    ${srcMeta.url ? `<a href="${srcMeta.url}" target="_blank" rel="noopener">数据源 ↗</a>` : `<span>${escapeHtmlSafe(meta.shapeBadge || `${meta.vertexCount} 顶点`)}</span>`}
                 </div>
                 ${timeBlockHtml}
+                ${centerInfoHtml}
             </div>
 
             <div class="hud-popup-actions">
@@ -1437,23 +1689,33 @@ function bindHudPopupEvents(polygonLayer, meta, uid) {
     });
 }
 
-function createTacticalPolygon(latlngs, meta, uid) {
+function createTacticalLayer(geometry, coordStr, meta, uid) {
     const srcMeta = getSourceMeta(meta.isArchive ? 'ARCHIVE' : meta.source);
     const hexColor = normalizeHex6(meta.color);
     const baseWeight = srcMeta.kind === 'marine' ? 2.2 : 2.0;
     const baseFillOpacity = currentBasemapMode === 'light' ? 0.28 : 0.24;
 
-    const poly = L.polygon(latlngs, {
+    const styleOpts = {
         color: hexColor,
         weight: baseWeight,
         opacity: 0.94,
         fillColor: hexColor,
         fillOpacity: baseFillOpacity,
         dashArray: srcMeta.dashArray,
-    }).addTo(map);
+    };
 
-    poly._hudMeta = meta;
-    poly._baseStyle = {
+    let layer = null;
+    if (geometry?.type === 'circle' && Array.isArray(geometry.center) && geometry.radiusMeters > 0) {
+        layer = worldCircle(geometry.center, Object.assign({}, styleOpts, { radius: Number(geometry.radiusMeters) }));
+    } else {
+        const pts = geometry?.points || meta.latlngs || parseCoordinatesToPoints(coordStr);
+        if (!pts || pts.length < 3) return null;
+        layer = worldPolygon(pts, styleOpts, geometry);
+    }
+
+    layer.isNotam = true;
+    layer._hudMeta = meta;
+    layer._baseStyle = {
         color: hexColor,
         weight: baseWeight,
         opacity: 0.94,
@@ -1463,20 +1725,24 @@ function createTacticalPolygon(latlngs, meta, uid) {
         kind: srcMeta.kind,
     };
 
-    poly.on('add', () => {
-        requestAnimationFrame(() => applyPolygonTacticalPattern(poly, hexColor, srcMeta.kind, false));
+    layer.addTo(map);
+    layer.on('add', () => {
+        requestAnimationFrame(() => applyPolygonTacticalPattern(layer, hexColor, srcMeta.kind, false));
     });
-    requestAnimationFrame(() => applyPolygonTacticalPattern(poly, hexColor, srcMeta.kind, false));
+    requestAnimationFrame(() => applyPolygonTacticalPattern(layer, hexColor, srcMeta.kind, false));
 
-    bindHudPopupEvents(poly, meta, uid);
-    return poly;
+    bindHudPopupEvents(layer, meta, uid);
+    return layer;
 }
 
-function drawNot(COORstrin, timee, codee, altitude, numm, col, is_self, rawmessage, source) {
-    const latlngs = parseCoordinatesToPoints(COORstrin);
-    if (!latlngs || latlngs.length < 3) return null;
+function createTacticalPolygon(latlngs, meta, uid) {
+    return createTacticalLayer(meta.geometry || null, meta.coordinates || '', Object.assign({}, meta, { latlngs }), uid);
+}
 
-    const metrics = AeroGeo.computeMetrics(latlngs);
+function drawNot(COORstrin, timee, codee, altitude, numm, col, is_self, rawmessage, source, geometry = null) {
+    const desc = AeroGeo.describeGeometry(geometry, COORstrin);
+    if (!desc.latlngs || desc.latlngs.length < 3) return null;
+
     const hexColor = normalizeHex6(col);
     const fir = AeroGeo.extractFir(rawmessage, codee);
     const clusterId = findClusterKeyForCode(codee);
@@ -1485,23 +1751,30 @@ function drawNot(COORstrin, timee, codee, altitude, numm, col, is_self, rawmessa
         index: numm,
         code: codee || `ZONE-${numm + 1}`,
         coordinates: COORstrin || '',
+        geometry: geometry || null,
+        geometryType: desc.geometryType,
+        center: desc.center || null,
+        radiusMeters: desc.radiusMeters || 0,
+        envelopeLabel: desc.envelopeLabel,
+        shapeBadge: desc.shapeBadge,
         time: timee || '',
         altitude: altitude || '0',
         rawMessage: rawmessage || '',
-        source: is_self ? 'MANUAL' : (source || 'FNS_NOTAM'),
+        source: is_self ? 'MANUAL' : (source || 'DAIP'),
         isArchive: false,
         fir,
         clusterId,
         color: hexColor,
-        latlngs,
-        areaKm2: metrics.areaKm2,
-        lengthKm: metrics.lengthKm,
-        widthKm: metrics.widthKm,
-        centroid: metrics.centroid,
-        vertexCount: metrics.vertexCount,
+        latlngs: desc.latlngs,
+        areaKm2: desc.areaKm2,
+        lengthKm: desc.lengthKm,
+        widthKm: desc.widthKm,
+        centroid: desc.centroid,
+        vertexCount: desc.vertexCount,
     };
 
-    const poly = createTacticalPolygon(latlngs, meta, `live-${numm}`);
+    const poly = createTacticalLayer(geometry, COORstrin, meta, `live-${numm}`);
+    if (!poly) return null;
 
     if (!is_self) {
         poly.on('mouseover', () => {
@@ -1569,7 +1842,8 @@ function redrawAllNotams() {
             col,
             0,
             dict.RAWMESSAGE?.[i] || '',
-            dict.SOURCE?.[i] || 'FNS_NOTAM'
+            dict.SOURCE?.[i] || 'DAIP',
+            dict.GEOMETRY?.[i] || null
         );
         if (savedVis[i] === false && polygonAuto[i]) {
             map.removeLayer(polygonAuto[i]);

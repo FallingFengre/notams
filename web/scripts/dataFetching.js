@@ -1,13 +1,16 @@
 // ==========================================================================
-// NOTAMS · Live Dual Clock, Runtime Kernel Manager & Non-Blocking Data Sync
+// NOTAMS · Live Dual Clock, Runtime Status & Pure-HTTP Non-Blocking Data Sync
 // ==========================================================================
 
 var isSyncingLive = false;
 var runtimeState = {
-    camoufoxReady: true,
+    mode: 'source',
+    lightweightBundle: false,
+    archiveAvailable: true,
+    camoufoxReady: false,
     camoufoxInstalling: false,
     fromCache: false,
-    kernelMissing: false,
+    realtimeSources: ['DAIP', 'MSA'],
 };
 
 function setTelemetryStatus(state, labelText) {
@@ -76,7 +79,7 @@ function tickTelemetryClocks() {
 setInterval(tickTelemetryClocks, 1000);
 tickTelemetryClocks();
 
-// Stream latest [进度] line from /logs into top-left #syncTicker while syncing
+// Stream latest [进度] / [DAIP] line from /logs into top-left #syncTicker while syncing
 var syncProgressTimer = null;
 
 function startSyncTicker(initialMessage) {
@@ -97,7 +100,7 @@ function startSyncTicker(initialMessage) {
 
             for (let i = logs.length - 1; i >= 0; i--) {
                 const msg = logs[i]?.message || '';
-                if (msg.includes('[进度]') || msg.includes('[FAA]') || msg.includes('[内核安装]')) {
+                if (msg.includes('[进度]') || msg.includes('[DAIP]') || msg.includes('[MSA]')) {
                     const clean = msg.replace('[进度]', '').trim();
                     if (clean && textEl) {
                         textEl.textContent = clean;
@@ -120,91 +123,25 @@ function stopSyncTicker() {
     if (wrap) wrap.style.display = 'none';
 }
 
-function updateKernelButtonUI() {
-    const btn = document.getElementById('btnInstallKernel');
-    const btnText = document.getElementById('btnInstallKernelText');
-    if (!btn) return;
-
-    if (runtimeState.camoufoxInstalling) {
-        btn.style.display = 'inline-flex';
-        btn.disabled = true;
-        if (btnText) btnText.textContent = '正在下载内核...';
-    } else if (!runtimeState.camoufoxReady || runtimeState.kernelMissing) {
-        btn.style.display = 'inline-flex';
-        btn.disabled = false;
-        if (btnText) btnText.textContent = '一键下载内核';
-    } else {
-        btn.style.display = 'none';
-    }
-}
-
 async function checkRuntimeStatus() {
     try {
         const resp = await fetch('/api/runtime_status');
         if (!resp.ok) return null;
         const status = await resp.json();
         const cf = status.camoufox || {};
+        runtimeState.mode = status.mode || 'source';
+        runtimeState.lightweightBundle = Boolean(status.lightweight_bundle);
+        runtimeState.archiveAvailable = Boolean(status.archive_available);
         runtimeState.camoufoxReady = Boolean(cf.ready);
         runtimeState.camoufoxInstalling = Boolean(cf.installing);
-        updateKernelButtonUI();
+        runtimeState.realtimeSources = status.realtime_sources || ['DAIP', 'MSA'];
+
+        if (typeof syncArchiveRuntimeState === 'function') {
+            syncArchiveRuntimeState();
+        }
         return status;
     } catch (_e) {
         return null;
-    }
-}
-
-async function triggerKernelSetup() {
-    if (runtimeState.camoufoxInstalling) return;
-    try {
-        runtimeState.camoufoxInstalling = true;
-        updateKernelButtonUI();
-        setTelemetryStatus('syncing', 'INSTALLING');
-        startSyncTicker('正在通过内置 API 自动下载 Camoufox 浏览器内核...');
-        showNotification('已启动后台内核下载，可继续使用地图与手动绘区', 'info');
-
-        const resp = await fetch('/api/setup_browser', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ force: false }),
-        });
-        const data = await resp.json();
-
-        if (data.status === 'ready') {
-            runtimeState.camoufoxInstalling = false;
-            runtimeState.camoufoxReady = true;
-            runtimeState.kernelMissing = false;
-            updateKernelButtonUI();
-            stopSyncTicker();
-            showNotification('Camoufox 浏览器内核已就绪，开始同步在线航警', 'success');
-            refetchData(true);
-            return;
-        }
-
-        const pollId = setInterval(async () => {
-            const st = await checkRuntimeStatus();
-            if (!st || !st.camoufox) return;
-            if (!st.camoufox.installing) {
-                clearInterval(pollId);
-                runtimeState.camoufoxInstalling = false;
-                runtimeState.camoufoxReady = Boolean(st.camoufox.ready);
-                updateKernelButtonUI();
-                stopSyncTicker();
-                if (st.camoufox.ready) {
-                    runtimeState.kernelMissing = false;
-                    showNotification('Camoufox 内核安装完成！正在拉取最新航警...', 'success');
-                    refetchData(true);
-                } else {
-                    setTelemetryStatus('warn', 'NEED KERNEL');
-                    showNotification(`内核下载失败：${st.camoufox.error || '请检查网络连接'}`, 'error');
-                }
-            }
-        }, 1500);
-    } catch (err) {
-        runtimeState.camoufoxInstalling = false;
-        updateKernelButtonUI();
-        stopSyncTicker();
-        setTelemetryStatus('warn', 'NEED KERNEL');
-        showNotification(`启动内核安装失败：${err.message}`, 'error');
     }
 }
 
@@ -233,7 +170,8 @@ function drawAllAutoNotams() {
             col,
             0,
             dict.RAWMESSAGE?.[i] || '',
-            dict.SOURCE?.[i] || 'FNS_NOTAM'
+            dict.SOURCE?.[i] || 'DAIP',
+            dict.GEOMETRY?.[i] || null
         );
         visibleState[i] = true;
     }
@@ -248,7 +186,11 @@ async function refetchData(force = false) {
     if (refreshSvg) refreshSvg.classList.add('spinning');
 
     setTelemetryStatus('syncing', 'SYNCING');
-    startSyncTicker(force ? '正在强制同步 FAA 与中国海事局实时落区...' : '正在加载航警态势数据...');
+    startSyncTicker(
+        force
+            ? '正在强制同步 DAIP 全球飞行情报区与中国海事局实时落区...'
+            : '正在直连 DAIP 与海事局加载实时航警态势...'
+    );
 
     try {
         const url = force ? '/fetch?force=1' : '/fetch';
@@ -258,11 +200,6 @@ async function refetchData(force = false) {
 
         dict = data;
         runtimeState.fromCache = Boolean(data.FROM_CACHE);
-        runtimeState.kernelMissing = Boolean(data.KERNEL_MISSING);
-        if (runtimeState.kernelMissing) {
-            runtimeState.camoufoxReady = false;
-        }
-        updateKernelButtonUI();
 
         assignGroupColors(dict.CLASSIFY || {}, false);
         drawAllAutoNotams();
@@ -271,32 +208,34 @@ async function refetchData(force = false) {
         }
         updateStatSummary();
 
-        if (runtimeState.kernelMissing && (dict.NUM || 0) === 0) {
-            setTelemetryStatus('warn', 'NEED KERNEL');
-            showNotification('未检测到 Camoufox 浏览器内核，可点击左上角「一键下载内核」或使用手动绘区', 'warning');
-        } else if (runtimeState.kernelMissing && dict.FROM_CACHE) {
-            setTelemetryStatus('cache', 'CACHE · 无内核');
-            showNotification(`已加载本地缓存（${dict.NUM} 片落区）；在线刷新需先下载内核`, 'info');
+        const hasErrors = data.ERRORS && Object.keys(data.ERRORS).length > 0 && (dict.NUM || 0) === 0;
+        if (hasErrors) {
+            setTelemetryStatus('warn', 'DEGRADED');
+            const errDetail = Object.entries(data.ERRORS).map(([k, v]) => `${k}: ${v}`).join('; ');
+            showNotification(`部分实时源连接异常 (${errDetail})`, 'warning');
         } else if (dict.FROM_CACHE) {
             setTelemetryStatus('cache', 'CACHE');
             if (force) showNotification(`态势已同步（${dict.NUM} 片落区）`, 'success');
         } else {
             setTelemetryStatus('live', 'LIVE');
-            if (force) showNotification(`在线同步完成：${Object.keys(dict.CLASSIFY || {}).length} 个窗口 · ${dict.NUM} 片落区`, 'success');
+            if (force) {
+                showNotification(
+                    `在线同步完成：${Object.keys(dict.CLASSIFY || {}).length} 个窗口 · ${dict.NUM} 片落区`,
+                    'success'
+                );
+            }
         }
     } catch (err) {
         console.error('获取航警态势失败:', err);
         setTelemetryStatus('warn', 'OFFLINE');
-        showNotification('连接实时航警源异常，离线手动绘区与本地功能仍完全可用', 'warning');
+        showNotification('连接实时航警源异常，离线手动绘区与测距功能仍完全可用', 'warning');
         if (typeof updateSidebar === 'function') {
             updateSidebar();
         }
     } finally {
         isSyncingLive = false;
         if (refreshSvg) refreshSvg.classList.remove('spinning');
-        if (!runtimeState.camoufoxInstalling) {
-            stopSyncTicker();
-        }
+        stopSyncTicker();
     }
 }
 
@@ -304,10 +243,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const refreshBtn = document.getElementById('btnTopRefresh');
     if (refreshBtn) {
         refreshBtn.addEventListener('click', () => refetchData(true));
-    }
-    const installBtn = document.getElementById('btnInstallKernel');
-    if (installBtn) {
-        installBtn.addEventListener('click', triggerKernelSetup);
     }
 
     checkRuntimeStatus();

@@ -1,11 +1,8 @@
 import time
 from typing import Any, Dict, List, Tuple
 
-from service.fetch.FNS_NOTAM_SEARCH import (
-    extract_rows_from_results,
-    finalize_notam_records,
-    process_notam_data,
-)
+from service.fetch.aviation_parser import parse_aviation_records, records_to_columns
+from service.fetch.FNS_NOTAM_SEARCH import _transid_sort_key, process_notam_data
 from service.fetch.faa_browser import get_session
 
 ICAO_CODES = [
@@ -42,6 +39,8 @@ def fetch_one(icao: str, date: str) -> Tuple[str, List[Dict[str, Any]]]:
                 print(f"[进度] {icao} - 第{page + 1}页: 获取 {num} 条 NOTAM")
                 page_success = True
             except Exception as e:
+                if "CAMOUFOX_KERNEL_MISSING" in str(e):
+                    raise
                 page_attempts += 1
                 if page_attempts <= max_page_retries:
                     print(f"[进度] {icao} - 第{page + 1}页: 第{page_attempts}次尝试失败 ({e})，等待2秒后重试...")
@@ -140,27 +139,16 @@ def FNS_NOTAM_ARCHIVE_SEARCH(icao: str | None, date: str, mode: int = 0) -> Dict
     results = fetch(icao, date, mode)
     print("[进度] 开始解析航警数据...")
 
-    rows = extract_rows_from_results(results)
-    # Sort by TRANSID ascending, deduplicate by CODE and COORDINATES while preserving order
-    sorted_by_code = finalize_notam_records(
-        rows,
-        source="FNS_NOTAM",
-        sort_by_transid=True,
-        dedup_by="CODE",
-    )
-    dedup_rows = list(zip(
-        sorted_by_code["CODE"],
-        sorted_by_code["COORDINATES"],
-        sorted_by_code["TIME"],
-        sorted_by_code["TRANSID"],
-        sorted_by_code["RAWMESSAGE"],
-    ))
-    result = finalize_notam_records(
-        dedup_rows,
-        source="FNS_NOTAM",
-        sort_by_transid=False,
-        dedup_by="COORDINATES",
-    )
+    seen_codes = set()
+    seen_coords = set()
+    records = []
+    for record in sorted(parse_aviation_records(results), key=lambda item: _transid_sort_key(item['TRANSID'])):
+        if record['CODE'] in seen_codes or record['COORDINATES'] in seen_coords:
+            continue
+        seen_codes.add(record['CODE'])
+        seen_coords.add(record['COORDINATES'])
+        records.append(record)
+    result = records_to_columns(records, 'FNS_NOTAM')
 
     print(f"[进度] 解析完成，共获取 {len(result['CODE'])} 条有效航警")
     print("[进度] ========== 检索完成 ==========\n")

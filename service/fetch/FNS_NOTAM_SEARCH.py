@@ -5,6 +5,7 @@ import time
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 import config
+from service.fetch.aviation_parser import parse_aviation_records, records_to_columns
 from service.fetch.faa_browser import CamoufoxKernelMissingError, get_session
 from service.paths import get_cache_path
 
@@ -75,6 +76,17 @@ def finalize_notam_records(
         "RAWMESSAGE": [r[4] for r in unique_rows],
         "SOURCE": [source] * len(unique_rows),
     }
+
+
+def parse_current_notams(results: Dict[str, List[Dict[str, Any]]], source: str) -> Dict[str, List[Any]]:
+    """Parse current aviation NOTAMs with full GEOMETRY support and deterministic TRANSID dedup."""
+    seen_codes = set()
+    records = []
+    for record in sorted(parse_aviation_records(results), key=lambda item: _transid_sort_key(item['TRANSID'])):
+        if record['CODE'] not in seen_codes:
+            records.append(record)
+            seen_codes.add(record['CODE'])
+    return records_to_columns(records, source)
 
 
 def process_notam_data(data: Any) -> List[Dict[str, Any]]:
@@ -294,13 +306,7 @@ def FNS_NOTAM_SEARCH(force_refresh: bool = False) -> Dict[str, Any]:
             else:
                 results = {}
 
-    rows = extract_rows_from_results(results)
-    out: Dict[str, Any] = finalize_notam_records(
-        rows,
-        source="FNS_NOTAM",
-        sort_by_transid=True,
-        dedup_by="CODE",
-    )
+    out: Dict[str, Any] = parse_current_notams(results, "FNS_NOTAM")
     out["FROM_CACHE"] = from_cache
     out["KERNEL_MISSING"] = kernel_missing
     return out

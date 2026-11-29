@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Cross-platform desktop packaging script for NOTAMS (macOS / Windows / Linux).
 
+Defaults to the lightweight pure-HTTP (DAIP + MSA) build without Playwright/Camoufox.
+
 Usage:
-    python3 scripts/build_desktop.py              # Build --onedir bundle + OS archive/DMG
-    python3 scripts/build_desktop.py --no-archive # Only run PyInstaller --onedir
-    python3 scripts/build_desktop.py --clean      # Clean build/ and dist/ before building
+    python3 scripts/build_desktop.py                  # Lightweight --onedir bundle + DMG/ZIP/TAR.GZ
+    python3 scripts/build_desktop.py --clean          # Clean build/ and dist/ before building
+    python3 scripts/build_desktop.py --no-archive     # Only run PyInstaller --onedir
+    python3 scripts/build_desktop.py --with-camoufox  # Optional heavy build including Playwright + Camoufox
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ def _write_portable_config(target_path: Path, browser_mode: bool) -> None:
 
 
 def _ensure_driver_executables(root_dir: Path) -> None:
-    """Ensure bundled Playwright node/driver binaries keep executable permissions."""
+    """Ensure optional Playwright node/driver binaries keep executable permissions if bundled."""
     if not root_dir.exists():
         return
     for pattern in ("**/playwright/driver/node", "**/playwright/driver/playwright.sh"):
@@ -133,6 +136,11 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true", help="Clean build/ and dist/ before building")
     parser.add_argument("--no-archive", action="store_true", help="Skip DMG / ZIP / TAR.GZ compression")
     parser.add_argument("--console", action="store_true", help="Keep console window visible on Windows/macOS")
+    parser.add_argument(
+        "--with-camoufox",
+        action="store_true",
+        help="Include optional Playwright + Camoufox browser driver for FAA historical archive search",
+    )
     args = parser.parse_args()
 
     if not SPEC_FILE.exists():
@@ -148,7 +156,7 @@ def main() -> int:
         err_out = (check_proc.stderr or check_proc.stdout or "").strip()
         print(
             f"[错误] 当前 Python 环境无法直接运行 PyInstaller ({sys.executable}):\n{err_out}\n"
-            "提示：请使用独立虚拟环境构建（例如 `uv venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller`）。",
+            "提示：请使用独立虚拟环境构建（例如 `uv venv .venv && uv pip install -r requirements.txt pyinstaller`）。",
             file=sys.stderr,
         )
         return 1
@@ -162,8 +170,14 @@ def main() -> int:
     env = os.environ.copy()
     if args.console:
         env["NOTAMS_BUILD_CONSOLE"] = "1"
+    if args.with_camoufox:
+        env["NOTAMS_WITH_CAMOUFOX"] = "1"
+    else:
+        env["NOTAMS_WITH_CAMOUFOX"] = "0"
 
+    mode_desc = "重型全量包 (含 Playwright/Camoufox)" if args.with_camoufox else "轻量纯 HTTP 包 (DAIP + MSA)"
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(SPEC_FILE)]
+    print(f"[构建] 模式: {mode_desc}")
     print(f"[构建] 执行: {' '.join(cmd)}")
     subprocess.run(cmd, cwd=str(PROJECT_ROOT), env=env, check=True)
 
@@ -173,7 +187,8 @@ def main() -> int:
     if sys.platform == "darwin":
         app_path = DIST_DIR / "NOTAMS.app"
         if app_path.exists():
-            _ensure_driver_executables(app_path)
+            if args.with_camoufox:
+                _ensure_driver_executables(app_path)
             _adhoc_codesign_macos(app_path)
             artifacts.append(app_path)
             if not args.no_archive:
@@ -182,23 +197,26 @@ def main() -> int:
                     artifacts.append(dmg)
     elif sys.platform == "win32":
         exe_dir = DIST_DIR / "notamChecker"
-        _ensure_driver_executables(exe_dir)
+        if args.with_camoufox:
+            _ensure_driver_executables(exe_dir)
         artifacts.append(exe_dir)
         if not args.no_archive:
             artifacts.append(package_windows(arch))
     else:
         lin_dir = DIST_DIR / "notams"
-        _ensure_driver_executables(lin_dir)
+        if args.with_camoufox:
+            _ensure_driver_executables(lin_dir)
         _write_portable_config(lin_dir / "config.ini", browser_mode=True)
         artifacts.append(lin_dir)
         if not args.no_archive:
             artifacts.append(package_linux(arch))
 
     print("\n" + "=" * 60)
-    print("桌面端打包完成！产物列表：")
+    print(f"桌面端打包完成（{mode_desc}）！产物列表：")
     for item in artifacts:
         print(f"  - {item}")
-    print("说明：首次在线拉取 FAA 航警时，可在界面左上角点击「一键下载内核」自动拉取 Camoufox。")
+    if not args.with_camoufox:
+        print("说明：已内置 DoD Root CA 6 证书，启动即通过纯 HTTP 直连 DAIP + 中国海事局 MSA，无需外部浏览器内核。")
     print("=" * 60)
     return 0
 
