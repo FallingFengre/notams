@@ -433,7 +433,6 @@ function drawAllArchiveNotams() {
     polygonArchive.forEach(p => p && map.hasLayer(p) && map.removeLayer(p));
     polygonArchive = [];
     if (!archiveDict || !archiveDict.NUM) {
-        rebuildTrajectoryGuides();
         return;
     }
 
@@ -486,7 +485,6 @@ function drawAllArchiveNotams() {
         }
         polygonArchive[i] = poly;
     }
-    rebuildTrajectoryGuides();
 }
 
 function renderArchiveList() {
@@ -542,17 +540,12 @@ function renderArchiveList() {
                     lengthKm: meta?.lengthKm || 0,
                     widthKm: meta?.widthKm || 0,
                     envelopeLabel: meta?.envelopeLabel || `${meta?.lengthKm || 0}×${meta?.widthKm || 0}km`,
-                    centroid: meta?.centroid || null,
                     visible: archiveVisibleState[idx] !== false,
                 };
             });
         if (!zones.length) continue;
 
-        const headline = AeroGeo.inferClusterHeadline(
-            zones.map(z => z.centroid).filter(Boolean),
-            zones.length,
-            zones.find(z => z.fir)?.fir || ''
-        );
+        const headline = formatWindowTitle(zones);
         const windows = AeroGeo.parseUtcWindows(zones[0].timeStr);
         const winText = windows[0] ? `${windows[0].bjtCompact}` : zones[0].timeStr;
 
@@ -633,7 +626,6 @@ function toggleArchiveVisibility(idx) {
         if (archiveVisibleState[idx]) poly.addTo(map);
         else if (map.hasLayer(poly)) map.removeLayer(poly);
     }
-    rebuildTrajectoryGuides();
     renderArchiveList();
 }
 
@@ -662,7 +654,6 @@ function locateToArchiveNotam(index, openPopup = false) {
     if (archiveVisibleState[index] === false) {
         archiveVisibleState[index] = true;
         poly.addTo(map);
-        rebuildTrajectoryGuides();
         renderArchiveList();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
@@ -685,7 +676,6 @@ function showAllArchiveNotams() {
         archiveVisibleState[i] = true;
         if (polygonArchive[i] && !map.hasLayer(polygonArchive[i])) polygonArchive[i].addTo(map);
     }
-    rebuildTrajectoryGuides();
     renderArchiveList();
 }
 
@@ -695,7 +685,6 @@ function hideAllArchiveNotams() {
         archiveVisibleState[i] = false;
         if (polygonArchive[i] && map.hasLayer(polygonArchive[i])) map.removeLayer(polygonArchive[i]);
     }
-    rebuildTrajectoryGuides();
     renderArchiveList();
 }
 
@@ -704,7 +693,6 @@ function clearArchiveNotams(silent = false) {
     polygonArchive = [];
     archiveVisibleState = {};
     archiveDict = null;
-    rebuildTrajectoryGuides();
     const badge = document.getElementById('badgeArchiveCount');
     if (badge) badge.textContent = '0';
     if (!silent) {

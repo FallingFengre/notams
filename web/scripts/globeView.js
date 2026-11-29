@@ -639,20 +639,17 @@
                 const zc = y1 * sPhi + z1 * cPhi;
                 return [xc, yc, zc];
             },
-            latLngToScreen(lat, lng, radialScale = 1.0) {
+            latLngToScreen(lat, lng) {
                 const [ex, ey, ez] = latLngToVec3(lat, lng);
                 const x1 = ex * cLam - ez * sLam;
                 const z1 = ex * sLam + ez * cLam;
-                const xc = x1 * radialScale;
-                const yc = (ey * cPhi - z1 * sPhi) * radialScale;
-                const zc = (ey * sPhi + z1 * cPhi) * radialScale;
+                const xc = x1;
+                const yc = ey * cPhi - z1 * sPhi;
+                const zc = ey * sPhi + z1 * cPhi;
                 return {
                     x: cx + radius * xc,
                     y: cy - radius * yc,
-                    xc,
-                    yc,
                     zc,
-                    visible: zc >= 0 || xc * xc + yc * yc >= 1.0,
                 };
             },
             screenToLatLng(sx, sy) {
@@ -917,7 +914,6 @@
                 list.push({
                     type: 'manual',
                     id: item.id,
-                    clusterId: item.baseCode || '',
                     meta: m,
                     color: normalizeHex6(item.color),
                     kind: isMarine ? 'marine' : 'aero',
@@ -956,69 +952,6 @@
             }
         }
         return null;
-    }
-
-    function collectTrajectoryCorridors() {
-        if (!trajectoryVisible) return [];
-        const groups = [];
-
-        if (dict && dict.CLASSIFY && dict.NUM > 0) {
-            const codeToIdx = {};
-            dict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
-            for (const [groupKey, codes] of Object.entries(dict.CLASSIFY)) {
-                const centroids = [];
-                for (const c of codes) {
-                    const idx = codeToIdx[c];
-                    if (idx === undefined || visibleState[idx] === false) continue;
-                    const poly = polygonAuto[idx];
-                    if (poly?._hudMeta?.centroid) centroids.push(poly._hudMeta.centroid);
-                }
-                if (centroids.length >= 2) {
-                    groups.push({
-                        id: groupKey,
-                        centroids,
-                        color: normalizeHex6(groupColors[groupKey] || '#22d3ee'),
-                    });
-                }
-            }
-        }
-
-        if (typeof archiveDict !== 'undefined' && archiveDict?.CLASSIFY && archiveDict.NUM > 0) {
-            const codeToIdx = {};
-            archiveDict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
-            for (const [groupKey, codes] of Object.entries(archiveDict.CLASSIFY)) {
-                const centroids = [];
-                for (const c of codes) {
-                    const idx = codeToIdx[c];
-                    if (idx === undefined || archiveVisibleState[idx] === false) continue;
-                    const poly = polygonArchive[idx];
-                    if (poly?._hudMeta?.centroid) centroids.push(poly._hudMeta.centroid);
-                }
-                if (centroids.length >= 2) {
-                    groups.push({
-                        id: `arch-${groupKey}`,
-                        centroids,
-                        color: normalizeHex6(archiveGroupColors[groupKey] || '#a78bfa'),
-                    });
-                }
-            }
-        }
-
-        if (typeof manualNotams !== 'undefined' && Array.isArray(manualNotams) && manualNotams.length >= 2) {
-            const byBase = {};
-            manualNotams.forEach(item => {
-                if (manualVisibleState[item.id] === false || !item.polygon || !item.baseCode) return;
-                byBase[item.baseCode] = byBase[item.baseCode] || { color: normalizeHex6(item.color), centroids: [] };
-                if (item.metrics?.centroid) byBase[item.baseCode].centroids.push(item.metrics.centroid);
-            });
-            Object.entries(byBase).forEach(([k, grp]) => {
-                if (grp.centroids.length >= 2) {
-                    groups.push({ id: k, centroids: grp.centroids, color: grp.color });
-                }
-            });
-        }
-
-        return groups;
     }
 
     function drawFallbackSphere2D(ctx, proj, w, h, dpr, mode) {
@@ -1358,7 +1291,7 @@
             }
         }
 
-        // Precompute visible launch/landing site screen positions & label boxes so trajectory badges avoid them
+        // 7. Independent launch and recovery landmarks
         const sitesToDraw = [];
         if (sitesVisible) {
             LAUNCH_SITES_DATA.forEach(s => {
@@ -1402,196 +1335,10 @@
             }
         }
 
-        const badgeBoxes = [];
-        for (const s of sitesToDraw) {
-            const sp = proj.latLngToScreen(s.lat, s.lng, 1.0);
-            if (sp.zc <= 0.06) continue;
-            s._sp = sp;
-            const estW = (s.label.length * 11 + 14) * dpr;
-            badgeBoxes.push({
-                x: sp.x - estW / 2,
-                y: sp.y - 12 * dpr,
-                w: estW,
-                h: 42 * dpr,
-            });
-        }
-
-        // 7. 3D Stereoscopic Great-Circle Trajectory Arcs + AZ/Distance Capsules
-        const corridors = collectTrajectoryCorridors();
-
-        for (const corr of corridors) {
-            const nearest = AeroGeo.findNearestLaunchSite(corr.centroids);
-            const ordered = corr.centroids.slice();
-            let originSite = null;
-
-            if (nearest && nearest.distKm <= 3400) {
-                originSite = nearest.site;
-                ordered.sort(
-                    (a, b) =>
-                        AeroGeo.haversineKm(originSite.lat, originSite.lng, a[0], a[1]) -
-                        AeroGeo.haversineKm(originSite.lat, originSite.lng, b[0], b[1])
-                );
-            } else {
-                ordered.sort((a, b) => a[1] - b[1]);
-            }
-
-            const waypoints = originSite ? [[originSite.lat, originSite.lng], ...ordered] : ordered;
-
-            for (let i = 0; i < waypoints.length - 1; i++) {
-                const p1 = waypoints[i];
-                const p2 = waypoints[i + 1];
-                const distKm = AeroGeo.haversineKm(p1[0], p1[1], p2[0], p2[1]);
-                if (distKm < 15 || distKm > 14000) continue;
-
-                const steps = Math.max(28, Math.min(84, Math.ceil(distKm / 75)));
-                const arcPts = AeroGeo.greatCircleArc(p1, p2, steps);
-
-                // 7a. Subtle surface ground-track shadow on r = 1.0
-                ctx.save();
-                ctx.beginPath();
-                let surfPen = false;
-                for (let k = 0; k < arcPts.length; k++) {
-                    const sp = proj.latLngToScreen(arcPts[k][0], arcPts[k][1], 1.0);
-                    if (sp.zc >= 0) {
-                        if (!surfPen) {
-                            ctx.moveTo(sp.x, sp.y);
-                            surfPen = true;
-                        } else {
-                            ctx.lineTo(sp.x, sp.y);
-                        }
-                    } else {
-                        surfPen = false;
-                    }
-                }
-                ctx.setLineDash([4 * dpr, 6 * dpr]);
-                ctx.strokeStyle = corr.color;
-                ctx.globalAlpha = modeStr === 'light' ? 0.30 : 0.24;
-                ctx.lineWidth = 1.2 * dpr;
-                ctx.stroke();
-                ctx.restore();
-
-                // 7b. 3D Lofted Ballistic Trajectory Arc above the sphere
-                const loftPeak = clamp(distKm / 26000, 0.015, 0.115);
-                ctx.save();
-                ctx.beginPath();
-                let loftPen = false;
-                let midScreen = null;
-                let midDir = null;
-                const midIdx = Math.floor(arcPts.length / 2);
-
-                for (let k = 0; k < arcPts.length; k++) {
-                    const t = k / (arcPts.length - 1);
-                    const rScale = 1.0 + loftPeak * Math.sin(Math.PI * t);
-                    const lp = proj.latLngToScreen(arcPts[k][0], arcPts[k][1], rScale);
-                    if (lp.visible) {
-                        if (!loftPen) {
-                            ctx.moveTo(lp.x, lp.y);
-                            loftPen = true;
-                        } else {
-                            ctx.lineTo(lp.x, lp.y);
-                        }
-                        if (k === midIdx) {
-                            midScreen = lp;
-                            const nextLp = proj.latLngToScreen(
-                                arcPts[Math.min(arcPts.length - 1, k + 1)][0],
-                                arcPts[Math.min(arcPts.length - 1, k + 1)][1],
-                                1.0 + loftPeak * Math.sin(Math.PI * ((k + 1) / (arcPts.length - 1)))
-                            );
-                            midDir = Math.atan2(nextLp.y - lp.y, nextLp.x - lp.x);
-                        }
-                    } else {
-                        loftPen = false;
-                    }
-                }
-
-                const isBoostLeg = i === 0 && Boolean(originSite);
-                ctx.setLineDash([6 * dpr, 5 * dpr]);
-                ctx.strokeStyle = corr.color;
-                ctx.globalAlpha = isBoostLeg ? 0.72 : 0.94;
-                ctx.lineWidth = (isBoostLeg ? 1.8 : 2.3) * dpr;
-                if (modeStr !== 'light') {
-                    ctx.shadowColor = corr.color;
-                    ctx.shadowBlur = 6 * dpr;
-                }
-                ctx.stroke();
-                ctx.restore();
-
-                // Directional chevron arrow at midpoint
-                if (midScreen && midDir !== null && distKm >= 220) {
-                    ctx.save();
-                    ctx.translate(midScreen.x, midScreen.y);
-                    ctx.rotate(midDir);
-                    ctx.beginPath();
-                    ctx.moveTo(5 * dpr, 0);
-                    ctx.lineTo(-4 * dpr, -3.5 * dpr);
-                    ctx.lineTo(-2 * dpr, 0);
-                    ctx.lineTo(-4 * dpr, 3.5 * dpr);
-                    ctx.closePath();
-                    ctx.fillStyle = corr.color;
-                    ctx.fill();
-                    ctx.restore();
-                }
-
-                // AZ & Range Capsule Badge on inter-zone ballistic legs (skip boost leg & <110km micro-hops)
-                if (midScreen && (!originSite || i >= 1) && distKm >= 110) {
-                    const az = Math.round(AeroGeo.initialBearingDeg(p1[0], p1[1], p2[0], p2[1]));
-                    const badgeStr = `AZ ${String(az).padStart(3, '0')}° · ${Math.round(distKm)}km`;
-                    ctx.save();
-                    ctx.font = `600 ${9.8 * dpr}px ui-monospace, "SF Mono", Menlo, monospace`;
-                    const tw = ctx.measureText(badgeStr).width;
-                    const bw = tw + 12 * dpr;
-                    const bh = 17 * dpr;
-                    let bx = midScreen.x - bw / 2;
-                    let by = midScreen.y - bh / 2 - 10 * dpr;
-
-                    const overlapsAny = (tx, ty) =>
-                        badgeBoxes.some(
-                            prev =>
-                                tx < prev.x + prev.w + 5 * dpr &&
-                                tx + bw > prev.x - 5 * dpr &&
-                                ty < prev.y + prev.h + 5 * dpr &&
-                                ty + bh > prev.y - 5 * dpr
-                        );
-
-                    if (overlapsAny(bx, by)) {
-                        const candidates = [
-                            [midScreen.x + 12 * dpr, midScreen.y - bh / 2],
-                            [midScreen.x - bw - 12 * dpr, midScreen.y - bh / 2],
-                            [midScreen.x - bw / 2, midScreen.y + 12 * dpr],
-                            [midScreen.x + 14 * dpr, midScreen.y + 14 * dpr],
-                        ];
-                        for (const [cxTry, cyTry] of candidates) {
-                            if (!overlapsAny(cxTry, cyTry)) {
-                                bx = cxTry;
-                                by = cyTry;
-                                break;
-                            }
-                        }
-                    }
-                    badgeBoxes.push({ x: bx, y: by, w: bw, h: bh });
-
-                    drawRoundedPill(ctx, bx, by, bw, bh, 9 * dpr);
-                    ctx.fillStyle = 'rgba(8, 13, 24, 0.86)';
-                    ctx.fill();
-                    ctx.strokeStyle = corr.color;
-                    ctx.globalAlpha = 0.65;
-                    ctx.lineWidth = 1.0 * dpr;
-                    ctx.stroke();
-                    ctx.globalAlpha = 1.0;
-                    ctx.fillStyle = '#e0f2fe';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillText(badgeStr, bx + bw / 2, by + bh / 2 + 0.5 * dpr);
-                    ctx.restore();
-                }
-            }
-        }
-
-        // 8. Launch Sites & Recovery Landing Zones Vector Pins
         const hitSites = [];
         if (sitesVisible) {
             for (const site of sitesToDraw) {
-                const sp = site._sp || proj.latLngToScreen(site.lat, site.lng, 1.0);
+                const sp = proj.latLngToScreen(site.lat, site.lng);
                 if (sp.zc <= 0.06) continue;
                 const alpha = clamp((sp.zc - 0.06) / 0.18, 0.25, 1.0);
                 const isHov = hoveredTarget?.type === 'site' && hoveredTarget.id === site.id;
@@ -1760,7 +1507,7 @@
 
     function updatePopupPosition(proj, dpr) {
         if (!popupHost || !activePopupAnchor) return;
-        const p = proj.latLngToScreen(activePopupAnchor.lat, activePopupAnchor.lng, 1.0);
+        const p = proj.latLngToScreen(activePopupAnchor.lat, activePopupAnchor.lng);
         if (p.zc < 0.02) {
             popupHost.style.opacity = '0';
             popupHost.style.pointerEvents = 'none';
@@ -2101,19 +1848,19 @@
         });
     }
 
-    function flyToCorridor(corridorInfo) {
-        if (!corridorInfo) return;
-        const targetZoom = clamp(corridorInfo.idealGlobeZoom || 2.45, 1.85, 3.15);
+    function flyToZoneExtent(extent) {
+        if (!extent) return;
+        const targetZoom = clamp(extent.idealGlobeZoom || 2.45, 1.85, 3.15);
         if (!isActive) {
             enterGlobe({
-                lat: corridorInfo.centerLat,
-                lng: corridorInfo.centerLng,
+                lat: extent.centerLat,
+                lng: extent.centerLng,
                 initialZoom: 3.18,
                 zoom: targetZoom,
                 durationMs: 680,
             });
         } else {
-            flyToGlobe(corridorInfo.centerLat, corridorInfo.centerLng, targetZoom, 680);
+            flyToGlobe(extent.centerLat, extent.centerLng, targetZoom, 680);
         }
     }
 
@@ -2126,7 +1873,7 @@
             else if (z.centroid) allPts.push(z.centroid);
         });
         if (allPts.length === 0) return;
-        const info = AeroGeo.computeCorridorSpan(allPts);
+        const info = AeroGeo.computeZoneExtent(allPts);
         if (opts.immediate) {
             cancelCameraAnimations();
             camLat = clamp(info.centerLat, -82, 82);
@@ -2412,7 +2159,7 @@
             <div class="globe-ctrl-bar hud-glass">
                 <button type="button" id="btnGlobeZoomIn" class="globe-ctrl-btn" title="放大地球（贴近地表自动切回 2D 航图）" aria-label="放大">+</button>
                 <button type="button" id="btnGlobeZoomOut" class="globe-ctrl-btn" title="缩小拉远至深空轨道视角" aria-label="缩小">−</button>
-                <button type="button" id="btnGlobeResetView" class="globe-ctrl-btn globe-ctrl-reset" title="重置亚太发射走廊标准地球视角" aria-label="重置视角">
+                <button type="button" id="btnGlobeResetView" class="globe-ctrl-btn globe-ctrl-reset" title="重置为亚太地球视角" aria-label="重置视角">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polygon points="12 2 19 21 12 17 5 21 12 2"/>
                     </svg>
@@ -2437,6 +2184,9 @@
 
         initWebGL();
         bindGlobeEvents();
+        map.on('layeradd layerremove', ({ layer }) => {
+            if (layer.isNotam) requestRender();
+        });
 
         document.getElementById('btnGlobeZoomIn')?.addEventListener('click', () => {
             if (!isActive || isTransitioning) return;
@@ -2517,7 +2267,7 @@
         exit: exitGlobe,
         enterFromWheelOut,
         flyTo: flyToGlobe,
-        flyToCorridor,
+        flyToZoneExtent,
         diveTo2DBounds,
         fitAllVisibleZones,
         requestRender,

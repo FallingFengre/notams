@@ -223,7 +223,7 @@ async function drawWarning(overrideText = null) {
     }
 
     const addedPolys = [];
-    const batchGroupKey = `mgrp_${++manualSeqCounter}`;
+    manualSeqCounter++;
 
     parsedResult.items.forEach((item, idx) => {
         const uid = `manual_${Date.now()}_${manualSeqCounter}_${idx}`;
@@ -269,7 +269,6 @@ async function drawWarning(overrideText = null) {
         const record = {
             id: uid,
             CODE: displayCode,
-            baseCode: parsedResult.items.length > 1 ? batchGroupKey : displayCode,
             COORDINATES: meta.coordinates,
             GEOMETRY: geometry,
             geometryType: desc.geometryType,
@@ -287,7 +286,6 @@ async function drawWarning(overrideText = null) {
                 areaKm2: meta.areaKm2,
                 lengthKm: desc.lengthKm,
                 widthKm: desc.widthKm,
-                centroid: desc.centroid,
             },
             vertexCount: meta.vertexCount,
             antimeridianWrapped: Boolean(item.antimeridian_wrapped),
@@ -306,7 +304,6 @@ async function drawWarning(overrideText = null) {
     }
 
     updateManualList();
-    rebuildTrajectoryGuides();
     if (typeof updateStatSummary === 'function') updateStatSummary();
 
     const nextCol = randomColor();
@@ -314,24 +311,10 @@ async function drawWarning(overrideText = null) {
     const swatchDot = document.getElementById('manualColorPreview');
     if (swatchDot) swatchDot.style.background = nextCol;
 
-    const fg = L.featureGroup(addedPolys);
-    const addedPts = [];
-    const addedCentroids = [];
-    addedPolys.forEach(p => {
-        if (p._hudMeta?.latlngs) addedPts.push(...p._hudMeta.latlngs);
-        if (p._hudMeta?.centroid) addedCentroids.push(p._hudMeta.centroid);
-    });
-    const spanInfo = AeroGeo.computeCorridorSpan(addedPts, trajectoryVisible, addedCentroids);
-    if (spanInfo.isIntercontinental && window.GlobeView) {
-        window.GlobeView.flyToCorridor(spanInfo);
-    } else if (window.GlobeView && window.GlobeView.isActive()) {
-        window.GlobeView.diveTo2DBounds(fg.getBounds(), getHudFitOptions(7));
-    } else {
-        map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
-    }
+    locateZoneGroup(addedPolys);
 
     const labelSummary = addedPolys.length > 1
-        ? `已解析并绘制 ${parsedResult.base_code || ''} 共 ${addedPolys.length} 片关联区域`
+        ? `已解析并绘制 ${parsedResult.base_code || ''} 共 ${addedPolys.length} 片落区`
         : `已解析并绘制区域 ${manualNotams[0].CODE}`;
     showNotification(labelSummary, 'success');
 }
@@ -459,7 +442,6 @@ function locateToManualNotam(id, openPopup = false) {
     if (manualVisibleState[id] === false) {
         manualVisibleState[id] = true;
         item.polygon.addTo(map);
-        rebuildTrajectoryGuides();
         updateManualList();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
@@ -490,7 +472,7 @@ function changeManualColor(id, newColor) {
         if (item.polygon._hudMeta) item.polygon._hudMeta.color = clean;
         applyPolygonTacticalPattern(item.polygon, clean, item.SOURCE === 'MSA_NAV' ? 'marine' : 'aero', false);
     }
-    rebuildTrajectoryGuides();
+    window.GlobeView?.requestRender();
     updateManualList();
 }
 
@@ -501,7 +483,6 @@ function toggleManualVisibility(id) {
     manualVisibleState[id] = next;
     if (next) item.polygon.addTo(map);
     else if (map.hasLayer(item.polygon)) map.removeLayer(item.polygon);
-    rebuildTrajectoryGuides();
     updateManualList();
 }
 
@@ -519,7 +500,6 @@ function removeManual(id) {
         map.removeLayer(removed.polygon);
     }
     delete manualVisibleState[id];
-    rebuildTrajectoryGuides();
     updateManualList();
     if (typeof updateStatSummary === 'function') updateStatSummary();
     showNotification(`已移除绘区 ${removed.CODE}`, 'info');
@@ -530,7 +510,6 @@ function showAllManual() {
         manualVisibleState[item.id] = true;
         if (item.polygon && !map.hasLayer(item.polygon)) item.polygon.addTo(map);
     });
-    rebuildTrajectoryGuides();
     updateManualList();
 }
 
@@ -539,7 +518,6 @@ function hideAllManual() {
         manualVisibleState[item.id] = false;
         if (item.polygon && map.hasLayer(item.polygon)) map.removeLayer(item.polygon);
     });
-    rebuildTrajectoryGuides();
     updateManualList();
 }
 
@@ -552,7 +530,6 @@ function removeAllManual(btnEl) {
         manualNotams = [];
         manualVisibleState = {};
         manualPolygons = [];
-        rebuildTrajectoryGuides();
         updateManualList();
         if (typeof updateStatSummary === 'function') updateStatSummary();
         showNotification('已清空全部手动绘区', 'success');

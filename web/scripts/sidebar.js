@@ -136,6 +136,12 @@ function switchInspectorTab(tabName) {
 // Launch Window Cluster Builder & Mini Timeline Renderer
 // ==========================================================================
 
+function formatWindowTitle(zones) {
+    const fir = zones[0].fir;
+    const label = fir && zones.every(zone => zone.fir === fir) ? fir : '航警窗口';
+    return `${label} · ${zones.length} 片落区`;
+}
+
 function buildLiveClusters() {
     if (!dict || !dict.NUM || dict.NUM === 0) return [];
 
@@ -203,14 +209,13 @@ function buildLiveClusters() {
                 lengthKm: meta?.lengthKm || 0,
                 widthKm: meta?.widthKm || 0,
                 envelopeLabel: meta?.envelopeLabel || `${meta?.lengthKm || 0}×${meta?.widthKm || 0}km`,
-                centroid: meta?.centroid || null,
                 visible: visibleState[idx] !== false,
             });
         }
 
         if (zones.length === 0) continue;
 
-        // Aggregate cluster-level window & spatial headline
+        // Aggregate the published time windows.
         const allWindows = [];
         const seenWinKey = new Set();
         zones.forEach(z => {
@@ -225,9 +230,7 @@ function buildLiveClusters() {
 
         const clusterWinState = AeroGeo.evaluateWindowState(allWindows, nowMs);
         clusterWinState.altCount = Math.max(0, ...zones.map(z => Math.max(0, z.windows.length - 1)));
-        const centroids = zones.map(z => z.centroid).filter(Boolean);
-        const sampleFir = zones.find(z => z.fir)?.fir || '';
-        const headline = AeroGeo.inferClusterHeadline(centroids, zones.length, sampleFir);
+        const headline = formatWindowTitle(zones);
         const color = normalizeHex6(groupColors[clusterId] || currentColorPool[0]);
         const repRawTime = zones[0].timeStr || '';
         const anyVisible = zones.some(z => z.visible);
@@ -478,34 +481,18 @@ function flyToCluster(clusterId) {
     if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
     const codes = dict.CLASSIFY[clusterId];
     const polys = [];
-    const allPts = [];
-    const centroids = [];
     dict.CODE.forEach((c, idx) => {
         if (codes.includes(c) && polygonAuto[idx]) {
             if (visibleState[idx] === false) {
                 visibleState[idx] = true;
                 polygonAuto[idx].addTo(map);
             }
-            const poly = polygonAuto[idx];
-            polys.push(poly);
-            if (poly._hudMeta?.latlngs) allPts.push(...poly._hudMeta.latlngs);
-            if (poly._hudMeta?.centroid) centroids.push(poly._hudMeta.centroid);
+            polys.push(polygonAuto[idx]);
         }
     });
     if (polys.length > 0) {
-        rebuildTrajectoryGuides();
         updateSidebar();
-        const spanInfo = AeroGeo.computeCorridorSpan(allPts, trajectoryVisible, centroids);
-        if (spanInfo.isIntercontinental && window.GlobeView) {
-            window.GlobeView.flyToCorridor(spanInfo);
-        } else {
-            const fg = L.featureGroup(polys);
-            if (window.GlobeView && window.GlobeView.isActive()) {
-                window.GlobeView.diveTo2DBounds(fg.getBounds(), getHudFitOptions(7));
-            } else {
-                map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
-            }
-        }
+        locateZoneGroup(polys);
     }
 }
 
@@ -527,7 +514,6 @@ function toggleClusterVisibility(clusterId) {
             else if (map.hasLayer(poly)) map.removeLayer(poly);
         }
     });
-    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
@@ -556,7 +542,6 @@ function toggleVisibility(idx) {
         if (visibleState[idx]) poly.addTo(map);
         else if (map.hasLayer(poly)) map.removeLayer(poly);
     }
-    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
@@ -567,7 +552,6 @@ function locateToNotam(index, openPopup = false) {
     if (visibleState[index] === false) {
         visibleState[index] = true;
         poly.addTo(map);
-        rebuildTrajectoryGuides();
         updateSidebar();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
@@ -590,7 +574,6 @@ function showAllAutoNotams() {
         visibleState[i] = true;
         if (polygonAuto[i] && !map.hasLayer(polygonAuto[i])) polygonAuto[i].addTo(map);
     }
-    rebuildTrajectoryGuides();
     updateSidebar();
 }
 
@@ -600,7 +583,6 @@ function hideAllAutoNotams() {
         visibleState[i] = false;
         if (polygonAuto[i] && map.hasLayer(polygonAuto[i])) map.removeLayer(polygonAuto[i]);
     }
-    rebuildTrajectoryGuides();
     updateSidebar();
 }
 

@@ -155,7 +155,6 @@ function clearAllPolygons() {
 function drawAllAutoNotams() {
     clearAllPolygons();
     if (!dict || dict.NUM === 0) {
-        rebuildTrajectoryGuides();
         return;
     }
 
@@ -175,7 +174,6 @@ function drawAllAutoNotams() {
         );
         visibleState[i] = true;
     }
-    rebuildTrajectoryGuides();
 }
 
 async function refetchData(force = false) {

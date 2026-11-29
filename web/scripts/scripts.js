@@ -1,5 +1,5 @@
 // ==========================================================================
-// NOTAMS · Tactical Map Core, Spherical Geometry, SVG Hatch & Trajectory HUD
+// NOTAMS · Tactical Map Core, Spherical Geometry & SVG Hatch
 // ==========================================================================
 
 var map = null;
@@ -16,12 +16,10 @@ var currentBaseLayer = null;
 var currentAnnoLayer = null;
 
 var sitesVisible = true;
-var trajectoryVisible = true;
 var launchSiteMarkers = [];
 var landingZoneMarkers = [];
 var hainanMergedMarker = null;
 var hainanSeparateMarkers = [];
-var trajectoryLayerGroup = null;
 var lastCursorLatLng = null;
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -835,67 +833,7 @@ const AeroGeo = {
         };
     },
 
-    findNearestLaunchSite(centroids) {
-        if (!centroids || centroids.length === 0) return null;
-
-        // Multi-zone window: enforce ballistic azimuth collinearity (< 30 deg turn)
-        if (centroids.length >= 2) {
-            let bestAligned = null;
-            for (const site of LAUNCH_SITES_DATA) {
-                const ordered = centroids
-                    .slice()
-                    .sort((a, b) => this.haversineKm(site.lat, site.lng, a[0], a[1]) - this.haversineKm(site.lat, site.lng, b[0], b[1]));
-                const d0 = this.haversineKm(site.lat, site.lng, ordered[0][0], ordered[0][1]);
-                if (d0 > 3200) continue;
-                const azSiteToFirst = this.initialBearingDeg(site.lat, site.lng, ordered[0][0], ordered[0][1]);
-                const azInterZone = this.initialBearingDeg(ordered[0][0], ordered[0][1], ordered[1][0], ordered[1][1]);
-                const angDiff = Math.abs(((azSiteToFirst - azInterZone + 540) % 360) - 180);
-                if (angDiff > 30) continue;
-                const score = d0 + angDiff * 35;
-                if (!bestAligned || score < bestAligned.score) {
-                    bestAligned = {
-                        site,
-                        distKm: d0,
-                        azimuthDeg: azInterZone,
-                        dirZh: this.bearingToZh(azInterZone),
-                        score,
-                    };
-                }
-            }
-            return bestAligned;
-        }
-
-        // Single-zone window: match closest domestic launch site within 2600 km
-        let bestSingle = null;
-        const c = centroids[0];
-        for (const site of LAUNCH_SITES_DATA) {
-            const dist = this.haversineKm(site.lat, site.lng, c[0], c[1]);
-            if (dist <= 2600 && (!bestSingle || dist < bestSingle.distKm)) {
-                const az = this.initialBearingDeg(site.lat, site.lng, c[0], c[1]);
-                bestSingle = { site, distKm: dist, azimuthDeg: az, dirZh: this.bearingToZh(az) };
-            }
-        }
-        return bestSingle;
-    },
-
-    inferClusterHeadline(centroids, zoneCount, sampleFir) {
-        const nearest = this.findNearestLaunchSite(centroids);
-        const countLabel = `${zoneCount} 片区域`;
-        if (nearest) {
-            const prefix = (nearest.site.id === 'wc' || nearest.site.id === 'hncs') ? '文昌' : nearest.site.shortName;
-            return `${prefix} · ${nearest.dirZh}向 · ${countLabel}`;
-        }
-        if (centroids && centroids.length >= 2) {
-            const az = this.initialBearingDeg(centroids[0][0], centroids[0][1], centroids[centroids.length - 1][0], centroids[centroids.length - 1][1]);
-            return `${sampleFir ? sampleFir + ' · ' : ''}${this.bearingToZh(az)}向 · ${countLabel}`;
-        }
-        if (sampleFir) {
-            return `${sampleFir} 落区 · ${countLabel}`;
-        }
-        return `航天落区 · ${countLabel}`;
-    },
-
-    computeCorridorSpan(rawPoints, includeMatchedSite = false, centroidsForSite = null) {
+    computeZoneExtent(rawPoints) {
         const pts = [];
         if (Array.isArray(rawPoints)) {
             for (const p of rawPoints) {
@@ -903,12 +841,6 @@ const AeroGeo = {
                 const lat = Array.isArray(p) ? Number(p[0]) : Number(p.lat);
                 const lng = Array.isArray(p) ? Number(p[1]) : Number(p.lng);
                 if (!isNaN(lat) && !isNaN(lng)) pts.push([lat, lng]);
-            }
-        }
-        if (includeMatchedSite && Array.isArray(centroidsForSite) && centroidsForSite.length >= 2) {
-            const nearest = this.findNearestLaunchSite(centroidsForSite);
-            if (nearest && nearest.distKm <= 3400) {
-                pts.push([nearest.site.lat, nearest.site.lng]);
             }
         }
         if (pts.length === 0) {
@@ -964,7 +896,7 @@ const AeroGeo = {
         const maxDegSpan = Math.max(latSpan, lonSpan * Math.max(0.35, Math.cos((centerLat * Math.PI) / 180)));
         const isIntercontinental = latSpan > 40 || lonSpan > 40 || maxPairDistKm > 3800;
 
-        // Frame full spherical horizon + Rayleigh halo comfortably on intercontinental corridors
+        // Frame full spherical horizon + Rayleigh halo comfortably for widely separated zones
         const halfRad = (Math.max(24, Math.min(130, maxDegSpan)) * 0.5 * Math.PI) / 180;
         const rawZoom = 2.65 + Math.log2(0.68 / Math.max(0.24, Math.sin(halfRad)));
         const idealGlobeZoom = isIntercontinental
@@ -1170,6 +1102,21 @@ function getHudFitOptions(maxZoom = 7) {
     };
 }
 
+function locateZoneGroup(layers) {
+    const extent = AeroGeo.computeZoneExtent(layers.flatMap(layer => layer._hudMeta.latlngs));
+    if (extent.isIntercontinental && window.GlobeView) {
+        window.GlobeView.flyToZoneExtent(extent);
+        return;
+    }
+    const bounds = L.featureGroup(layers).getBounds();
+    const options = getHudFitOptions(7);
+    if (window.GlobeView?.isActive()) {
+        window.GlobeView.diveTo2DBounds(bounds, options);
+    } else {
+        map.flyToBounds(bounds, options);
+    }
+}
+
 function getHudPopupAutoPanPadding() {
     const drawerOpen = document.body.classList.contains('drawer-open');
     if (window.innerWidth <= 768) {
@@ -1210,8 +1157,6 @@ function makeMap() {
         position: 'bottomright',
         prefix: 'NOTAMS 航图态势台 | <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>',
     }).addTo(map);
-
-    trajectoryLayerGroup = L.layerGroup().addTo(map);
 
     setBasemapMode('dark', true);
     siteInit();
@@ -1264,7 +1209,6 @@ function setBasemapMode(mode, isInitial = false) {
         if (window.HudRuler && typeof window.HudRuler.refreshStyle === 'function') {
             window.HudRuler.refreshStyle();
         }
-        rebuildTrajectoryGuides();
         if (window.GlobeView) {
             window.GlobeView.requestRender();
         }
@@ -1497,134 +1441,6 @@ function setSitesVisibility(visible) {
     });
     updateHainanSitesDisplay();
     if (window.GlobeView) window.GlobeView.requestRender();
-}
-
-// ==========================================================================
-// Great-Circle Trajectory Guide (同窗口多落区大圆航迹引导虚线)
-// ==========================================================================
-
-function setTrajectoryVisibility(visible) {
-    trajectoryVisible = Boolean(visible);
-    rebuildTrajectoryGuides();
-    if (window.GlobeView) window.GlobeView.requestRender();
-}
-
-function renderClusterGreatCircleGuide(centroids, colorHex) {
-    if (!trajectoryLayerGroup || !centroids || centroids.length < 2) return;
-
-    const nearest = AeroGeo.findNearestLaunchSite(centroids);
-    let ordered = centroids.slice();
-    let originSite = null;
-
-    if (nearest && nearest.distKm <= 3400) {
-        originSite = nearest.site;
-        ordered.sort(
-            (a, b) =>
-                AeroGeo.haversineKm(originSite.lat, originSite.lng, a[0], a[1]) -
-                AeroGeo.haversineKm(originSite.lat, originSite.lng, b[0], b[1])
-        );
-    } else {
-        ordered.sort((a, b) => a[1] - b[1]);
-    }
-
-    const waypoints = originSite ? [[originSite.lat, originSite.lng], ...ordered] : ordered;
-
-    for (let i = 0; i < waypoints.length - 1; i++) {
-        const p1 = waypoints[i];
-        const p2 = waypoints[i + 1];
-        const distKm = AeroGeo.haversineKm(p1[0], p1[1], p2[0], p2[1]);
-        if (distKm < 15 || distKm > 12000) continue;
-
-        const arcPts = AeroGeo.greatCircleArc(p1, p2, 40);
-        const line = L.polyline(arcPts, {
-            color: normalizeHex6(colorHex),
-            weight: i === 0 && originSite ? 1.6 : 2.0,
-            opacity: i === 0 && originSite ? 0.55 : 0.78,
-            dashArray: '6, 6',
-            interactive: false,
-        });
-        trajectoryLayerGroup.addLayer(line);
-
-        // Add subtle azimuth & range badge on the inter-zone trajectory segment
-        if (!originSite || i >= 1) {
-            const mid = arcPts[Math.floor(arcPts.length / 2)];
-            const az = Math.round(AeroGeo.initialBearingDeg(p1[0], p1[1], p2[0], p2[1]));
-            const badge = L.marker(mid, {
-                interactive: false,
-                icon: L.divIcon({
-                    className: 'aero-site-marker',
-                    html: `<div class="traj-midpoint-badge">AZ ${String(az).padStart(3, '0')}° · ${Math.round(distKm)}km</div>`,
-                    iconSize: [96, 18],
-                    iconAnchor: [48, 9],
-                }),
-            });
-            trajectoryLayerGroup.addLayer(badge);
-        }
-    }
-}
-
-function rebuildTrajectoryGuides() {
-    if (window.GlobeView) window.GlobeView.requestRender();
-    if (!trajectoryLayerGroup) return;
-    trajectoryLayerGroup.clearLayers();
-    if (!trajectoryVisible) return;
-
-    // 1. Live window clusters with >= 2 visible drop zones
-    if (dict && dict.CLASSIFY && dict.NUM > 0) {
-        const codeToIdx = {};
-        dict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
-        for (const [groupKey, codes] of Object.entries(dict.CLASSIFY)) {
-            const centroids = [];
-            for (const c of codes) {
-                const idx = codeToIdx[c];
-                if (idx === undefined || visibleState[idx] === false) continue;
-                const poly = polygonAuto[idx];
-                if (poly && poly._hudMeta && poly._hudMeta.centroid) {
-                    centroids.push(poly._hudMeta.centroid);
-                }
-            }
-            if (centroids.length >= 2) {
-                renderClusterGreatCircleGuide(centroids, groupColors[groupKey] || '#22d3ee');
-            }
-        }
-    }
-
-    // 2. Archive clusters with >= 2 visible drop zones
-    if (typeof archiveDict !== 'undefined' && archiveDict && archiveDict.CLASSIFY && archiveDict.NUM > 0) {
-        const codeToIdx = {};
-        archiveDict.CODE.forEach((c, idx) => { codeToIdx[c] = idx; });
-        for (const [groupKey, codes] of Object.entries(archiveDict.CLASSIFY)) {
-            const centroids = [];
-            for (const c of codes) {
-                const idx = codeToIdx[c];
-                if (idx === undefined || archiveVisibleState[idx] === false) continue;
-                const poly = polygonArchive[idx];
-                if (poly && poly._hudMeta && poly._hudMeta.centroid) {
-                    centroids.push(poly._hudMeta.centroid);
-                }
-            }
-            if (centroids.length >= 2) {
-                renderClusterGreatCircleGuide(centroids, archiveGroupColors[groupKey] || '#a78bfa');
-            }
-        }
-    }
-
-    // 3. Multi-area Manual NOTAM groups sharing baseCode
-    if (typeof manualNotams !== 'undefined' && Array.isArray(manualNotams) && manualNotams.length >= 2) {
-        const byBase = {};
-        manualNotams.forEach(item => {
-            if (manualVisibleState[item.id] === false || !item.polygon || !item.baseCode) return;
-            byBase[item.baseCode] = byBase[item.baseCode] || { color: item.color, centroids: [] };
-            if (item.metrics && item.metrics.centroid) {
-                byBase[item.baseCode].centroids.push(item.metrics.centroid);
-            }
-        });
-        Object.values(byBase).forEach(grp => {
-            if (grp.centroids.length >= 2) {
-                renderClusterGreatCircleGuide(grp.centroids, grp.color);
-            }
-        });
-    }
 }
 
 // ==========================================================================
@@ -1922,7 +1738,6 @@ function getColorForCode(code) {
 
 function redrawAllNotams() {
     if (!dict || dict.NUM === 0) {
-        rebuildTrajectoryGuides();
         return;
     }
     const savedVis = Object.assign({}, visibleState);
@@ -1949,7 +1764,6 @@ function redrawAllNotams() {
         }
     }
     visibleState = savedVis;
-    rebuildTrajectoryGuides();
 }
 
 // Bidirectional Hover Linkage (Map <-> Inspector Drawer + Sibling Cluster Glow)

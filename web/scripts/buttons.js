@@ -164,13 +164,6 @@ document.addEventListener('DOMContentLoaded', () => {
         btnSites.classList.toggle('active', next);
     });
 
-    const btnTraj = document.getElementById('btnToggleTrajectory');
-    btnTraj?.addEventListener('click', () => {
-        const next = !trajectoryVisible;
-        setTrajectoryVisibility(next);
-        btnTraj.classList.toggle('active', next);
-    });
-
     // Popover triggers & close buttons
     document.getElementById('exportButton')?.addEventListener('click', e => {
         e.stopPropagation();
