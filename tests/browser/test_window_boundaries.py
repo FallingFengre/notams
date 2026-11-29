@@ -106,6 +106,49 @@ def test_manual_draw_uses_published_body_areas(cached_map, offline):
         browser.close()
 
 
+def check_manual_partition_inputs(page):
+    page.locator("#tabBtnManual").click()
+    warning = page.locator("#warningInput")
+    draw = page.locator("#btnDrawManual")
+    a = "N010000E0010000-N010000E0020000-N020000E0020000"
+    b = "N040000E0040000-N040000E0050000-N050000E0050000"
+    for heading in ("IS BOUNDED BY", "BOUND BY", "BOUNDED BY"):
+        raw = f"E) AREA A {heading} {a}\nAREA B {heading} {b}"
+        warning.fill(raw)
+        draw.click()
+        page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=raw)
+        rings = page.evaluate("raw => manualNotams.filter(n => n.RAWMESSAGE === raw).map(n => n.COORDINATES)", raw)
+        assert sorted(rings) == [a, b]
+
+    count = page.evaluate("manualNotams.length")
+    for invalid in ("N016100E0010000", "N010060E0010000", "N010000E0016000", "010000N0010060E",
+                    "01-60.00N/001-00.00E", "N010000E1800001"):
+        warning.fill(f"E) AREA A: {invalid}-{a}")
+        draw.click()
+        error = page.locator(".toast-error").filter(has_text="无效坐标").last
+        error.wait_for(state="visible")
+        assert page.evaluate("manualNotams.length") == count
+        error.evaluate("e => e.remove()")
+    valid = f"E) AREA A: N015959E0015959-{a}"
+    warning.fill(valid)
+    draw.click()
+    page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=valid)
+    assert page.evaluate("manualNotams.length") == count + 1
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_manual_partition_inputs(cached_map, offline):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(cached_map + "/") else r.abort())
+        if offline:
+            page.route("**/api/parse_manual", lambda r: r.abort())
+        page.goto(cached_map)
+        check_manual_partition_inputs(page)
+        browser.close()
+
+
 def test_export_tiles_match_screen_at_native_and_scaled_zooms(cached_map):
     with pw.sync_playwright() as playwright:
         browser = playwright.chromium.launch()

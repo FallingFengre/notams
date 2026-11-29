@@ -135,7 +135,7 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
             self.assertEqual(response.status_code, rejected)
             self.assertIn("圆弧", response.get_json()["error"])
 
-        for name in ("AREA 1:", "AREA 1 BOUNDED BY"):
+        for name in ("AREA 1:", "AREA 1 BOUNDED BY", "AREA 1 IS BOUNDED BY", "AREA 1 BOUND BY"):
             msi = (f"HYDROLANT 123/26. 010100Z TO 010500Z JAN 26. {name} "
                    "01-00.00N 001-00.00E, 01-00.00N 002-00.00E, 02-00.00N 002-00.00E. "
                    f"{name.replace('1', '2')} 04-00.00N 004-00.00E, 04-00.00N 005-00.00E, 05-00.00N 005-00.00E.")
@@ -151,6 +151,48 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
                 restored = MSI_NAV_SEARCH()
             self.assertEqual(restored["COORDINATES"], [a, b])
             self.assertEqual(restored["RAWMESSAGE"], [msi, msi])
+
+    def test_msi_times_stay_with_their_published_boundaries(self):
+        fixtures = Path(__file__).parent / "fixtures"
+        legacy = json.loads((fixtures / "msi-area-times-legacy.json").read_text())
+        v2 = json.loads((fixtures / "msi-area-times-v2.json").read_text())
+        raw = legacy["data"]["RAWMESSAGE"][0]
+        expected_times = ["01 JAN 01:00 2026 UNTIL 01 JAN 05:00 2026",
+                          "02 JAN 02:00 2026 UNTIL 02 JAN 06:00 2026"]
+        expected_rings = ["N010000E0010000-N010000E0020000-N020000E0020000",
+                          "N040000E0040000-N040000E0050000-N050000E0050000"]
+        payload = {"smaps": [{"category": "SPACE DEBRIS", "msgText": raw, "msgID": "42",
+                              "msgType": "HYDROLANT", "createdOn": "01/01/2026"}]}
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("service.fetch.MSI_NAV_SEARCH.get_cache_path", return_value=Path(tmp) / "msi.json"),
+              patch("service.fetch.MSI_NAV_SEARCH.fetch_url_with_retry", return_value=payload) as fetch,
+              patch.multiple(config, FETCH_DAIP=False, FETCH_FNS=False, FETCH_DINS=False, FETCH_MSA=False,
+                             FETCH_MSI=True, MSI_NAV_AREAS=["TEST"], MSI_DNC_REGIONS=[])):
+            cache = Path(tmp) / "msi.json"
+            for name, old in (("fresh", None), ("current cache", None), ("v2", v2), ("unversioned", legacy)):
+                with self.subTest(name=name):
+                    if old:
+                        cache.write_text(json.dumps(dict(old, timestamp=datetime.now().isoformat())))
+                    result = app.test_client().get("/fetch").get_json()
+                    self.assertEqual(result["CODE"], ["HYDROLANT 123/26 AREA 1", "HYDROLANT 123/26 AREA 2"])
+                    self.assertEqual(result["TIME"], expected_times)
+                    self.assertEqual(result["COORDINATES"], expected_rings)
+                    self.assertEqual(result["RAWMESSAGE"], [raw, raw])
+                    self.assertEqual(result["SOURCE"], ["MSI_NAV", "MSI_NAV"])
+                    self.assertEqual(fetch.call_count, 1)
+
+        first_time, second_time = "010100Z TO 010500Z JAN 26", "020200Z TO 020600Z JAN 26"
+        a, b = expected_rings
+        for phrase, times in (
+            (f"{first_time}. AREA A IS BOUNDED BY {a}. AREA B BOUND BY {b}", [expected_times[0]] * 2),
+            (f"AREA A: {first_time} IN AREA BOUNDED BY {a}. AREA B: {second_time} IN AREA BOUNDED BY {b}", expected_times),
+            (f"AREA A: {first_time} IN AREA BOUNDED BY {a}. {second_time} IN AREA B IS BOUNDED BY {b}", expected_times),
+            (f"AREA A: {a}. {first_time}. {second_time} IN AREA B BOUNDED BY {b}", expected_times),
+        ):
+            with self.subTest(phrase=phrase):
+                areas = extract_areas_with_time(phrase, 2026)
+                self.assertEqual([("-".join(points), time) for _, points, time in areas],
+                                 list(zip(expected_rings, times)))
 
     def test_routes_share_geometry_across_fetch_archive_parse_manual_and_parse_areas(self):
         raw = (

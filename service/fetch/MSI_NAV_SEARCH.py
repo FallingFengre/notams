@@ -10,11 +10,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 import config
-from service.area_geometry import boundary_sections, parse_areas
+from service.area_geometry import PUBLISHED_COORDINATE, boundary_sections, parse_areas
 from service.paths import get_cache_path
 
 # 调试模式：True时不过滤过期航警
 DEBUG = False
+CACHE_GEOMETRY_VERSION = 3
 
 MONTHS = {'JAN':1,'FEB':2,'MAR':3,'APR':4,'MAY':5,'JUN':6,
           'JUL':7,'AUG':8,'SEP':9,'OCT':10,'NOV':11,'DEC':12}
@@ -388,6 +389,47 @@ def check_against_blacklist(coords):
     return False
 
 
+def _published_areas_with_time(sections, base_year, daily_prefix):
+    # In "time IN AREA n", the label splits the time from its boundary.
+    # Move only the schedule after the preceding boundary, preserving its geometry.
+    for i in range(1, len(sections)):
+        previous = sections[i - 1]
+        if not re.search(r'\bIN\s*$', previous):
+            continue
+        last_vertex = max((m.end() for m in PUBLISHED_COORDINATE.finditer(previous)), default=0)
+        # An earlier complete sentence may describe the preceding area's own time.
+        schedule_start = r'\b(?:DAILY|\d{4}(?:\d{2})?Z)\b'
+        trailing = previous[last_vertex:]
+        clause = max((m.end() for m in re.finditer(r'[.;]\s*(?=' + schedule_start + ')', trailing)), default=0)
+        start = re.search(schedule_start, trailing[clause:])
+        if start:
+            cut = last_vertex + clause + start.start()
+            sections[i - 1] = previous[:cut]
+            sections[i] = previous[cut:] + ' ' + sections[i]
+
+    schedules = []
+    for section in sections:
+        windows = parse_time_segment(section, base_year)
+        if not windows and daily_prefix:
+            hours = re.search(r'\b\d{4}Z\s+TO\s+\d{4}Z\b', section)
+            if hours:
+                windows = parse_time_segment(f'{daily_prefix}: {hours[0]}', base_year)
+        schedules.append(windows)
+    # A notice-wide preamble or a single published window can apply to all areas.
+    # With distinct local windows, an untimed section must not borrow its neighbour's.
+    distinct = {tuple(schedule) for schedule in schedules if schedule}
+    common = schedules[0] if len(sections) > 1 else []
+    if not common and len(distinct) == 1:
+        common = next(iter(distinct))
+    areas = []
+    for section, schedule in zip(sections, schedules):
+        for geometry in parse_areas(section):
+            coords = geometry['coordinates'].split('-')
+            if not check_against_blacklist(coords):
+                areas.append((len(areas) + 1, coords, ';'.join(schedule or common) or None))
+    return areas
+
+
 def extract_areas_with_time(msg_text, base_year):
     """
     提取多个区域及其各自的时间
@@ -401,6 +443,9 @@ def extract_areas_with_time(msg_text, base_year):
     prefix_daily_pattern = r'(DAILY\s+\d{1,2}\s+[A-Z]{3}\s+THRU\s+\d{1,2}\s+[A-Z]{3}(?:\s+\d{2})?):'
     prefix_match = re.search(prefix_daily_pattern, msg_text, re.IGNORECASE)
     prefix_daily_text = prefix_match.group(1) if prefix_match else None
+    sections = boundary_sections(msg_text)
+    if len(sections) > 1:
+        return _published_areas_with_time(sections, base_year, prefix_daily_text)
     
     # 尝试匹配带独立时间的多区域格式（时间在区域描述中）
     area_with_time_pattern = r'[A-Z]\.\s+(\d{4}Z\s+TO\s+\d{4}Z)\s+IN\s+AREAS?\s+BOUND\s+BY\s+((?:\d{1,2}-\d{2}\.\d{2}[NS]\s+\d{2,3}-\d{2}\.\d{2}[EW][,.\s]*)+)'
@@ -468,16 +513,7 @@ def extract_areas_with_time(msg_text, base_year):
         if areas:
             return areas
     
-    # Named boundaries can share the notice-wide window or specify their own.
-    overall_windows = parse_time_segment(msg_text, base_year)
-    for section in boundary_sections(msg_text):
-        windows = parse_time_segment(section, base_year) or overall_windows
-        for geometry in parse_areas(section):
-            coords = geometry['coordinates'].split('-')
-            if not check_against_blacklist(coords):
-                areas.append((len(areas) + 1, coords, ';'.join(windows) or None))
-    
-    return areas
+    return _published_areas_with_time(sections, base_year, prefix_daily_text)
 
 
 def fetch_url_with_retry(url, max_retries=3):
@@ -496,6 +532,16 @@ def fetch_url_with_retry(url, max_retries=3):
             if attempt == max_retries - 1:
                 raise
     return None
+
+
+def _notice_records(code, msg_id, raw, base_year):
+    areas = [area for area in extract_areas_with_time(raw, base_year) if area[2]]
+    return [
+        {"CODE": f"{code} AREA {number}" if len(areas) > 1 else code,
+         "COORDINATES": "-".join(points), "TIME": window, "TRANSID": msg_id,
+         "RAWMESSAGE": raw, "SOURCE": "MSI_NAV"}
+        for number, points, window in areas
+    ]
 
 
 def process_single_url(url, base_cache_time):
@@ -547,50 +593,14 @@ def process_single_url(url, base_cache_time):
             code = parse_msg_code(msg_text, msg_type)
             base_year = get_base_year(created_on)
             
-            # 提取区域坐标和时间
-            areas = extract_areas_with_time(msg_text, base_year)
-            
-            if not areas:
-                print(f"[警告] 未找到有效坐标: {msg_id}")
-                continue
-            
-            # 为每个区域创建一条记录（使用临时数字编号）
-            temp_areas = []
-            for area_number, coords, time_str in areas:
-                if not time_str:
-                    print(f"[警告] 无法解析时间: {code} AREA {area_number}")
-                    continue
-                
-                temp_areas.append((area_number, coords, time_str))
-            
-            # 后处理：如果只有一个区域，不添加AREA后缀
-            if len(temp_areas) == 1:
-                area_number, coords, time_str = temp_areas[0]
-                coordinates_str = '-'.join(coords)
-                
-                local_result["CODE"].append(code)
-                local_result["COORDINATES"].append(coordinates_str)
-                local_result["TIME"].append(time_str)
-                local_result["TRANSID"].append(msg_id)
-                local_result["RAWMESSAGE"].append(msg_text)
-                local_result["SOURCE"].append("MSI_NAV")
-                
-                print(f"[进度] 解析成功: {code}")
-            else:
-                # 多个区域，添加AREA后缀
-                for area_number, coords, time_str in temp_areas:
-                    area_code = f"{code} AREA {area_number}"
-                    coordinates_str = '-'.join(coords)
-                    
-                    local_result["CODE"].append(area_code)
-                    local_result["COORDINATES"].append(coordinates_str)
-                    local_result["TIME"].append(time_str)
-                    local_result["TRANSID"].append(msg_id)
-                    local_result["RAWMESSAGE"].append(msg_text)
-                    local_result["SOURCE"].append("MSI_NAV")
-                    
-                    print(f"[进度] 解析成功: {area_code}")
-    
+            records = _notice_records(code, msg_id, msg_text, base_year)
+            if not records:
+                print(f"[警告] 未找到有效的区域和时间: {msg_id}")
+            for record in records:
+                for key in local_result:
+                    local_result[key].append(record[key])
+                print(f"[进度] 解析成功: {record['CODE']}")
+
     except Exception as e:
         print(f"[错误] 处理URL失败 {url}: {e}")
         import traceback
@@ -601,22 +611,29 @@ def process_single_url(url, base_cache_time):
 
 def _read_cached_areas(cache_data, cache_time):
     data = cache_data['data']
-    if cache_data.get('geometry_version') == 2:
+    if cache_data.get("geometry_version") == CACHE_GEOMETRY_VERSION:
         return data
-    # Older caches stored some explicitly numbered areas in a single coordinate string.
-    columns = ('CODE', 'COORDINATES', 'TIME', 'TRANSID', 'RAWMESSAGE', 'SOURCE')
+
+    # Unversioned caches can contain a merged polygon. V2 may have the right
+    # polygons but swapped times. Rebuild a named notice once from its own text.
+    columns = ("CODE", "COORDINATES", "TIME", "TRANSID", "RAWMESSAGE", "SOURCE")
     result = {key: [] for key in columns}
-    for i, code in enumerate(data['CODE']):
+    rebuilt = set()
+    for i, code in enumerate(data["CODE"]):
         row = {key: data[key][i] for key in columns}
-        raw, records = row['RAWMESSAGE'], [row]
-        if len(boundary_sections(raw)) > 1:
-            areas = extract_areas_with_time(raw, cache_time.year)
-            if not any('-'.join(points) == row['COORDINATES'] for _, points, _ in areas):
-                records = [
-                    dict(row, CODE=f'{code} AREA {number}' if len(areas) > 1 else code,
-                         COORDINATES='-'.join(points), TIME=time_str or row['TIME'])
-                    for number, points, time_str in areas
-                ]
+        raw = row["RAWMESSAGE"]
+        base_code = re.sub(r" AREA \d+$", "", code)
+        notice = (row["TRANSID"], base_code, raw)
+        if notice in rebuilt:
+            continue
+        records = [row]
+        if raw and len(boundary_sections(raw)) > 1:
+            stored_year = re.search(r"\b(\d{4}) UNTIL\b", row["TIME"] or "")
+            base_year = int(stored_year[1]) if stored_year else cache_time.year
+            parsed = _notice_records(base_code, row["TRANSID"], raw, base_year)
+            if parsed:
+                records = parsed
+                rebuilt.add(notice)
         for record in records:
             for key in columns:
                 result[key].append(record[key])
@@ -690,7 +707,7 @@ def MSI_NAV_SEARCH():
     try:
         cache_data = {
             'timestamp': datetime.now().isoformat(),
-            'geometry_version': 2,
+            'geometry_version': CACHE_GEOMETRY_VERSION,
             'data': result
         }
         with open(cache_file, 'w', encoding='utf-8') as f:

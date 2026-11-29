@@ -12,7 +12,7 @@ def _component(width):
 
 _LAT, _LON = _component(2), _component(3)
 _SEPARATOR = r'[\s,/]*'
-_COORDINATE = re.compile(
+PUBLISHED_COORDINATE = re.compile(
     rf'(?<!\d)(?:([NS])\s*({_LAT}){_SEPARATOR}([EW])\s*({_LON})'
     rf'|({_LAT})\s*([NS]){_SEPARATOR}({_LON})\s*([EW]))(?!\d|\.\d)'
 )
@@ -27,7 +27,7 @@ _CIRCLES = (
 _UNITS = {'NM': 1852, 'KM': 1000, 'M': 1, '海里': 1852, '公里': 1000, '千米': 1000, '米': 1}
 _EARTH_RADIUS_METERS = 6_371_008.8
 _AREA_LABEL = re.compile(
-    r'\b(?:AREA|ZONE)\s+[A-Z0-9]+(?:\s*[:.)]|(?=\s+(?:BOUNDED\s+BY|DEFINED\s+BY|WITHIN|WI)\b))'
+    r'\b(?:AREA|ZONE)\s+(?!IS\b)[A-Z0-9]+(?:\s*[:.)]|(?=\s+(?:IS\s+)?(?:BOUND(?:ED)?\s+BY|DEFINED\s+BY|WITHIN|WI)\b))'
     r'|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]'
 )
 _CURVED_BOUNDARY = re.compile(r'\b(?:ARC|SECTOR)\b|PARTS? OF A CIRCLE')
@@ -52,7 +52,7 @@ def browser_boundary_rules():
         return pattern.pattern.replace('(?P<', '(?<')
 
     return {
-        'areaLabel': js(_AREA_LABEL), 'coordinate': js(_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
+        'areaLabel': js(_AREA_LABEL), 'coordinate': js(PUBLISHED_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
         'sector': js(_SECTOR), 'arc': js(_ARC), 'circle': js(_CIRCLE_BOUNDARY),
         'circles': [js(pattern) for pattern in _CIRCLES], 'units': _UNITS, 'curveError': _UNSUPPORTED_CURVE,
     }
@@ -218,7 +218,7 @@ def parse_areas(text, *, strict=False):
 
     areas = []
     for boundary in boundary_sections(text):
-        section = _COORDINATE.sub(tokenize, boundary)
+        section = PUBLISHED_COORDINATE.sub(tokenize, boundary)
         if 'INVALID_COORDINATE' in section:
             if strict:
                 raise ValueError('区域边界中有无效坐标')

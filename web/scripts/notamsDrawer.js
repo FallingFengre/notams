@@ -111,8 +111,10 @@ function manualCoordinateDegrees(token, width) {
     const value = token.replace(/\s/g, '');
     const fields = value.split(/[-°]/);
     const degree = Number(fields.length > 1 ? fields[0] : value.slice(0, width));
-    const minutes = Number(fields.length > 1 ? fields[1] : value.slice(width, width + 2));
-    const seconds = fields.length > 1 ? 0 : Number(value.slice(width + 2));
+    const remainder = value.slice(width);
+    const hasSeconds = fields.length === 1 && remainder.split('.')[0].length > 2;
+    const minutes = Number(fields.length > 1 ? fields[1] : hasSeconds ? remainder.slice(0, 2) : remainder);
+    const seconds = hasSeconds ? Number(remainder.slice(2)) : 0;
     const result = degree + minutes / 60 + seconds / 3600;
     if (minutes >= 60 || seconds >= 60 || result > (width === 2 ? 90 : 180)) {
         throw new Error('区域边界中有无效坐标');
@@ -214,6 +216,12 @@ function parseManualBoundarySection(section) {
         return parseManualCurve(section);
     }
 
+    // Reject the entire invalid boundary even when the legacy scanner would skip
+    // a spaced coordinate and could still build a triangle from other vertices.
+    for (const m of section.toUpperCase().matchAll(new RegExp(manualBoundaryRules.coordinate, 'g'))) {
+        manualCoordinateDegrees(m[2] || m[5], 2);
+        manualCoordinateDegrees(m[4] || m[7], 3);
+    }
     const groups = [];
     const ddmRe = /(\d{1,2})-(\d{1,2})\.(\d{1,3})\s*([NS])[\s/,;、\-]*(\d{1,3})-(\d{1,2})\.(\d{1,3})\s*([EW])/gi;
     const ddmMatches = [...section.matchAll(ddmRe)];
@@ -226,15 +234,15 @@ function parseManualBoundarySection(section) {
                 cur = [];
             }
             lastEnd = m.index + m[0].length;
-            const lat = (parseInt(m[1], 10) + parseFloat(`${m[2]}.${m[3]}`) / 60) * (m[4].toUpperCase() === 'N' ? 1 : -1);
-            const lng = (parseInt(m[5], 10) + parseFloat(`${m[6]}.${m[7]}`) / 60) * (m[8].toUpperCase() === 'E' ? 1 : -1);
+            const lat = manualCoordinateDegrees(`${m[1]}-${m[2]}.${m[3]}`, 2) * (m[4].toUpperCase() === 'N' ? 1 : -1);
+            const lng = manualCoordinateDegrees(`${m[5]}-${m[6]}.${m[7]}`, 3) * (m[8].toUpperCase() === 'E' ? 1 : -1);
             cur.push([lat, lng]);
         }
         if (cur.length >= 3) groups.push(cur);
     }
 
     if (groups.length === 0) {
-        const tokenRe = /([NS]\s*\d{4,6}(?:\.\d+)?\s*[EW]\s*\d{5,7}(?:\.\d+)?|\d{4,6}(?:\.\d+)?\s*[NS][\s\-]*\d{5,7}(?:\.\d+)?\s*[EW])/gi;
+        const tokenRe = /([NS])\s*(\d{4,6}(?:\.\d+)?)\s*([EW])\s*(\d{5,7}(?:\.\d+)?)|(\d{4,6}(?:\.\d+)?)\s*([NS])[\s\-]*(\d{5,7}(?:\.\d+)?)\s*([EW])/gi;
         const matches = [...section.matchAll(tokenRe)];
         let cur = [];
         let prevEnd = null;
@@ -244,8 +252,9 @@ function parseManualBoundarySection(section) {
                 cur = [];
             }
             prevEnd = m.index + m[0].length;
-            const pt = AeroGeo.parseCoordToken(m[0]);
-            if (pt) cur.push(pt);
+            const lat = manualCoordinateDegrees(m[2] || m[5], 2) * ((m[1] || m[6]).toUpperCase() === 'S' ? -1 : 1);
+            const lng = manualCoordinateDegrees(m[4] || m[7], 3) * ((m[3] || m[8]).toUpperCase() === 'W' ? -1 : 1);
+            cur.push([lat, lng]);
         }
         if (cur.length >= 3) groups.push(cur);
     }
