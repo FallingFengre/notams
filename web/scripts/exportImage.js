@@ -58,22 +58,24 @@ async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = fa
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ default_name: fileName, data_url: dataURL }),
             });
-            const res = await resp.json();
-            if (res.success) {
+            const res = await resp.json().catch(() => ({}));
+            if (!resp.ok || res.error) {
+                showNotification('保存失败：' + (res.error || 'HTTP ' + resp.status), 'error');
+            } else if (res.success) {
                 showNotification(`态势图已保存至 ${res.filePath}`, 'success');
             } else if (res.fallback_download) {
                 triggerBrowserDownload(dataURL, fileName);
-                showNotification(`已导出高清态势图 ${fileName}`, 'success');
+                showNotification(`已交给系统下载：${fileName}`, 'info');
             } else {
                 showNotification(res.message || '已取消保存', 'info');
             }
         } catch (_saveErr) {
             triggerBrowserDownload(dataURL, fileName);
-            showNotification(`已导出高清态势图 ${fileName}`, 'success');
+            showNotification(`已交给系统下载：${fileName}`, 'info');
         }
     } else {
         triggerBrowserDownload(dataURL, fileName);
-        showNotification(`已导出高清态势图 ${fileName} (x${quality})`, 'success');
+        showNotification(`已交给浏览器下载：${fileName}`, 'info');
     }
 }
 
@@ -111,8 +113,8 @@ async function exportMapAsImage() {
             } else {
                 const visiblePolys = collectAllVisibleDropZones();
                 if (visiblePolys.length > 0) {
-                    const fg = L.featureGroup(visiblePolys);
-                    map.fitBounds(fg.getBounds(), { padding: [36, 36], animate: false });
+                    const extent = AeroGeo.computeZoneExtent(visiblePolys.flatMap(layer => layer._hudMeta.latlngs));
+                    map.fitBounds(zoneGroupBounds(extent), { padding: [36, 36], animate: false });
                     await new Promise(resolve => setTimeout(resolve, 450));
                 } else {
                     showNotification('当前没有可见落区，将按当前地图视野导出', 'info');

@@ -2,8 +2,12 @@
 
 import ast
 import io
+import os
+import runpy
+import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -205,6 +209,27 @@ class TestCrossPlatformPaths(unittest.TestCase):
                 meipass_override=tmp_meipass,
             )
             self.assertEqual(frozen_bundle, Path(tmp_meipass).resolve())
+
+    def test_app_browser_mode_respects_ini_and_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "config.ini"
+            ini.write_text("[SERVER]\nbrowser_mode=true\n", encoding="utf-8")
+            with (patch("service.paths.get_config_path", return_value=ini),
+                  patch.object(sys, "frozen", True, create=True), patch.object(sys, "platform", "darwin"),
+                  patch.object(sys, "executable", "/Applications/NOTAMS.app/Contents/MacOS/notams")):
+                for env, expected in (("", True), ("false", False)):
+                    with patch.dict(os.environ, NOTAMS_BROWSER_MODE=env):
+                        cfg = runpy.run_path(str(Path(__file__).resolve().parents[1] / "config.py"))
+                    self.assertEqual(cfg["BROWSER_MODE"], expected)
+
+    def test_native_startup_error_is_visible_to_the_launcher(self):
+        import main
+        webview = Mock(settings={}, start=Mock(side_effect=RuntimeError("test window unavailable")))
+        with (patch.dict(sys.modules, webview=webview), patch.object(main.config, "BROWSER_MODE", False),
+              patch.object(main, "_ensure_available_port"), patch.object(main.threading.Thread, "start"),
+              patch.object(main, "wait_for_server", return_value=True)):
+            with self.assertRaisesRegex(RuntimeError, "test window unavailable"):
+                main.main()
 
     def test_explicit_env_override_and_portable_mode(self):
         with tempfile.TemporaryDirectory() as tmp:

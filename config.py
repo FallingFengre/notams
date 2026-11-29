@@ -1,9 +1,8 @@
 import configparser
 import os
 import shutil
-import sys
 
-from service.paths import get_bundle_dir, get_config_path, is_frozen
+from service.paths import get_bundle_dir, get_config_path
 
 # 实时查询默认使用纯 HTTP DAIP + 中国海事局 MSA；FAA FNS 历史查询由 /fetch_archive 单独按需调用
 FETCH_DINS = False
@@ -118,14 +117,7 @@ ICAO_CODES = resolve_icao_codes(config.get('ICAO', 'codes', fallback=ICAO_CODES_
 HOST = os.environ.get('NOTAMS_HOST') or config.get('SERVER', 'host', fallback='127.0.0.1')
 PORT = int(os.environ.get('NOTAMS_PORT') or config.getint('SERVER', 'port', fallback=5000))
 
-# 是否使用浏览器模式（macOS .app 冻结包默认走原生 pywebview 桌面窗口，除非显式指定 NOTAMS_BROWSER_MODE）
-_is_macos_app_bundle = (
-    is_frozen()
-    and sys.platform == 'darwin'
-    and '.app/contents/' in sys.executable.replace('\\', '/').lower()
-)
-_cfg_browser_mode = False if _is_macos_app_bundle else config.getboolean('SERVER', 'browser_mode', fallback=False)
-BROWSER_MODE = _env_bool('NOTAMS_BROWSER_MODE', _cfg_browser_mode)
+BROWSER_MODE = _env_bool('NOTAMS_BROWSER_MODE', config.getboolean('SERVER', 'browser_mode', fallback=False))
 
 # pywebview 窗口连接配置（可以与服务器绑定地址不同）
 _default_webview_host = '127.0.0.1' if HOST == '0.0.0.0' else HOST

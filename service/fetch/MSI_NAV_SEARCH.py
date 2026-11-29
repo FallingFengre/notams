@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 import config
+from service.area_geometry import boundary_sections, parse_areas
 from service.paths import get_cache_path
 
 # 调试模式：True时不过滤过期航警
@@ -467,17 +468,14 @@ def extract_areas_with_time(msg_text, base_year):
         if areas:
             return areas
     
-    # 没有区域标记
-    coords = parse_coordinates_msi(msg_text)
-    if len(coords) >= 3:
-        # 检查黑名单
-        if check_against_blacklist(coords):
-            print(f"[过滤] 匹配黑名单落区，已屏蔽")
-            return []
-        
-        time_windows = parse_time_segment(msg_text, base_year)
-        time_str = ';'.join(time_windows) if time_windows else None
-        areas.append((1, coords, time_str))
+    # Named boundaries can share the notice-wide window or specify their own.
+    overall_windows = parse_time_segment(msg_text, base_year)
+    for section in boundary_sections(msg_text):
+        windows = parse_time_segment(section, base_year) or overall_windows
+        for geometry in parse_areas(section):
+            coords = geometry['coordinates'].split('-')
+            if not check_against_blacklist(coords):
+                areas.append((len(areas) + 1, coords, ';'.join(windows) or None))
     
     return areas
 
@@ -601,6 +599,30 @@ def process_single_url(url, base_cache_time):
     return local_result
 
 
+def _read_cached_areas(cache_data, cache_time):
+    data = cache_data['data']
+    if cache_data.get('geometry_version') == 2:
+        return data
+    # Older caches stored some explicitly numbered areas in a single coordinate string.
+    columns = ('CODE', 'COORDINATES', 'TIME', 'TRANSID', 'RAWMESSAGE', 'SOURCE')
+    result = {key: [] for key in columns}
+    for i, code in enumerate(data['CODE']):
+        row = {key: data[key][i] for key in columns}
+        raw, records = row['RAWMESSAGE'], [row]
+        if len(boundary_sections(raw)) > 1:
+            areas = extract_areas_with_time(raw, cache_time.year)
+            if not any('-'.join(points) == row['COORDINATES'] for _, points, _ in areas):
+                records = [
+                    dict(row, CODE=f'{code} AREA {number}' if len(areas) > 1 else code,
+                         COORDINATES='-'.join(points), TIME=time_str or row['TIME'])
+                    for number, points, time_str in areas
+                ]
+        for record in records:
+            for key in columns:
+                result[key].append(record[key])
+    return result
+
+
 def MSI_NAV_SEARCH():
     """
     爬取U.S. Maritime Administration海警（支持缓存和多线程）
@@ -620,7 +642,7 @@ def MSI_NAV_SEARCH():
             cache_time = datetime.fromisoformat(cache_data.get('timestamp', '2000-01-01'))
             if (datetime.now() - cache_time).total_seconds() < cache_timeout:
                 print(f"[进度] 使用缓存数据（缓存时间: {cache_time}）")
-                result = cache_data.get('data', {})
+                result = _read_cached_areas(cache_data, cache_time)
                 print(f"[进度] U.S. Maritime Administration海警爬取完成，获取 {len(result.get('CODE', []))} 条有效海警")
                 return result
         except Exception as e:
@@ -668,6 +690,7 @@ def MSI_NAV_SEARCH():
     try:
         cache_data = {
             'timestamp': datetime.now().isoformat(),
+            'geometry_version': 2,
             'data': result
         }
         with open(cache_file, 'w', encoding='utf-8') as f:

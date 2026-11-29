@@ -141,9 +141,7 @@ def main() -> None:
             run_browser_mode(webview_host, webview_port)
         except KeyboardInterrupt:
             pass
-        finally:
-            print("窗口已关闭，程序退出")
-            sys.exit(0)
+        print("窗口已关闭，程序退出")
 
 
 if __name__ == "__main__":

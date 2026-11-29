@@ -26,8 +26,13 @@ _CIRCLES = (
 )
 _UNITS = {'NM': 1852, 'KM': 1000, 'M': 1, '海里': 1852, '公里': 1000, '千米': 1000, '米': 1}
 _EARTH_RADIUS_METERS = 6_371_008.8
-_AREA_LABEL = re.compile(r'\b(?:AREA|ZONE)\s+[A-Z0-9]+\s*[:.)]|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]')
+_AREA_LABEL = re.compile(
+    r'\b(?:AREA|ZONE)\s+[A-Z0-9]+(?:\s*[:.)]|(?=\s+(?:BOUNDED\s+BY|DEFINED\s+BY|WITHIN|WI)\b))'
+    r'|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]'
+)
 _CURVED_BOUNDARY = re.compile(r'\b(?:ARC|SECTOR)\b|PARTS? OF A CIRCLE')
+_CIRCLE_BOUNDARY = re.compile(r'\b(?:CIRCLE|RADIUS)\b|半径')
+_UNSUPPORTED_CURVE = '无法完整解析报文中的圆、扇形或圆弧边界，请核对原文中的圆心、半径和范围。'
 
 _DIRECTION = r'(?P<direction>COUNTER[ -]?CLOCKWISE|ANTI[ -]?CLOCKWISE|CLOCKWISE)'
 _SECTOR = re.compile(
@@ -40,6 +45,17 @@ _ARC = re.compile(
     rf'{_CENTRE}@(?P<center>\d+)@\s*[,;]?\s*TO\s+@(?P<end>\d+)@'
 )
 
+
+def browser_boundary_rules():
+    """Give the offline manual drawer the same boundary grammar as the API."""
+    def js(pattern):
+        return pattern.pattern.replace('(?P<', '(?<')
+
+    return {
+        'areaLabel': js(_AREA_LABEL), 'coordinate': js(_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
+        'sector': js(_SECTOR), 'arc': js(_ARC), 'circle': js(_CIRCLE_BOUNDARY),
+        'circles': [js(pattern) for pattern in _CIRCLES], 'units': _UNITS, 'curveError': _UNSUPPORTED_CURVE,
+    }
 
 def _degrees(token, width):
     token = ''.join(token.split())
@@ -180,7 +196,7 @@ def boundary_sections(text):
     return _AREA_LABEL.split(text)
 
 
-def parse_areas(text):
+def parse_areas(text, *, strict=False):
     """Return areas in the order described, preserving the published vertex order."""
     points, labels = [], []
 
@@ -204,16 +220,24 @@ def parse_areas(text):
     for boundary in boundary_sections(text):
         section = _COORDINATE.sub(tokenize, boundary)
         if 'INVALID_COORDINATE' in section:
+            if strict:
+                raise ValueError('区域边界中有无效坐标')
             continue
         if _CURVED_BOUNDARY.search(section):
             curved_area = _curved_area(section, points)
             if curved_area:
                 areas.append(curved_area)
+            elif strict:
+                raise ValueError(_UNSUPPORTED_CURVE)
             continue
         circles = sorted(
             (match for pattern in _CIRCLES for match in pattern.finditer(section)),
             key=lambda match: match.start(),
         )
+        if not circles and _CIRCLE_BOUNDARY.search(section):
+            if strict:
+                raise ValueError(_UNSUPPORTED_CURVE)
+            continue
         end = 0
         for match in circles:
             if match.start() < end:
@@ -230,6 +254,8 @@ def parse_areas(text):
                     'radiusMeters': radius,
                     'coordinates': '-'.join(boundary),
                 })
+            elif strict:
+                raise ValueError(_UNSUPPORTED_CURVE)
             end = match.end()
         areas.extend(_polygon_areas(section[end:], points, labels))
     return areas

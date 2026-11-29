@@ -59,15 +59,18 @@ function formatPointStandardToken(lat, lng) {
     return `${lat >= 0 ? 'N' : 'S'}${dmsDigits(lat, 2)}${normLng >= 0 ? 'E' : 'W'}${dmsDigits(normLng, 3)}`;
 }
 
-// Offline client-side multi-format fallback (polygon + circle) if backend API is unavailable
+const manualBoundaryRules = JSON.parse(document.getElementById('manualBoundaryRules').textContent);
+
+// Parse the pasted notice locally if the desktop service is unavailable.
 function parseManualFallbackClient(rawText) {
     const cleaned = String(rawText || '').normalize('NFKC').replace(/\{[^}]*\}|%[^%]*%/g, ' ').trim();
     if (!cleaned) throw new Error('请输入航警报文或坐标串');
 
     const codeMatch = cleaned.toUpperCase().match(/\b([A-Z]\d{4}\/\d{2})\b/);
     const msaMatch = cleaned.match(/([\u4e00-\u9fa5]{1,2}航警\d+(?:\/\d+)?)/);
-    const baseCode = codeMatch ? codeMatch[1] : msaMatch ? msaMatch[1] : 'CUSTOM';
-    const sourceType = msaMatch ? 'MSA_NAV' : 'ICAO_NOTAM';
+    const msiMatch = cleaned.match(/\b(?:HYDROLANT|HYDROPAC|HYDROARC|NAVAREA\s+[IVX]+)\s+\d+\/\d+/i);
+    const baseCode = codeMatch?.[1] || msaMatch?.[1] || msiMatch?.[0].toUpperCase() || 'CUSTOM';
+    const sourceType = msaMatch ? 'MSA_NAV' : msiMatch ? 'MSI_NAV' : 'ICAO_NOTAM';
     const fir = AeroGeo.extractFir(cleaned, baseCode);
 
     const timeMatch = cleaned.toUpperCase().match(/(\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4}\s+UNTIL\s+\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4})/);
@@ -75,7 +78,7 @@ function parseManualFallbackClient(rawText) {
 
     const body = cleaned.match(/(?:^|[^A-Z0-9])E\)\s*([\s\S]*?)(?=\s+[FG]\)|\s+CREATED:|$)/i);
     const boundary = body?.[1] ?? (/\bQ\)/i.test(cleaned) ? '' : cleaned);
-    const sections = boundary.split(/\b(?:AREA|ZONE)\s+[A-Z0-9]+\s*[:.)]|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]/i);
+    const sections = boundary.split(new RegExp(manualBoundaryRules.areaLabel, 'i'));
     const geometries = sections.flatMap(parseManualBoundarySection);
     if (!geometries.length) {
         throw new Error('未能提取出有效的区域几何（至少需要 3 个不共点顶点或明确的圆心与半径）');
@@ -87,7 +90,7 @@ function parseManualFallbackClient(rawText) {
             base_code: baseCode,
             fir,
             time: timeStr,
-            altitude: msaMatch ? '海面 SFC' : '0 ~ INF 米',
+            altitude: msaMatch || msiMatch ? '海面 SFC' : '0 ~ INF 米',
             geometry,
             geometry_type: geometry.type,
             center: geometry.center,
@@ -104,26 +107,111 @@ function parseManualFallbackClient(rawText) {
     return { success: true, parser: 'ClientFallback', base_code: baseCode, items };
 }
 
-function parseManualBoundarySection(section) {
-    const unitMap = { NM: 1852, KM: 1000, M: 1, '海里': 1852, '公里': 1000, '千米': 1000, '米': 1 };
-    const circleMatch = section.match(
-        /CENT(?:ER|RE)(?:ED|D)?\s*(?:(?:AT|ON)\s*)?(?:POSITION\s*)?([NS]\s*\d{4,6}\s*[EW]\s*\d{5,7}|\d{4,6}\s*[NS]\s*\d{5,7}\s*[EW])[\s,]*(?:WITH\s+)?(?:A\s+)?RADIUS\s*(?:OF\s*)?(\d+(?:\.\d+)?)\s*(NM|KM|M|海里|公里|千米|米)/i
-    );
-    if (circleMatch) {
-        const centerPt = AeroGeo.parseCoordToken(circleMatch[1]);
-        const unit = circleMatch[3].toUpperCase();
-        const radiusMeters = parseFloat(circleMatch[2]) * (unitMap[unit] || unitMap[circleMatch[3]] || 1000);
-        if (centerPt && radiusMeters > 0) {
-            return [{
-                type: 'circle',
-                center: centerPt,
-                radiusMeters,
-                coordinates: Array.from({ length: 72 }, (_, k) => {
-                    const p = AeroGeo.destinationPoint(centerPt[0], centerPt[1], radiusMeters, k * 5);
-                    return formatPointStandardToken(p[0], p[1]);
-                }).join('-'),
-            }];
+function manualCoordinateDegrees(token, width) {
+    const value = token.replace(/\s/g, '');
+    const fields = value.split(/[-°]/);
+    const degree = Number(fields.length > 1 ? fields[0] : value.slice(0, width));
+    const minutes = Number(fields.length > 1 ? fields[1] : value.slice(width, width + 2));
+    const seconds = fields.length > 1 ? 0 : Number(value.slice(width + 2));
+    const result = degree + minutes / 60 + seconds / 3600;
+    if (minutes >= 60 || seconds >= 60 || result > (width === 2 ? 90 : 180)) {
+        throw new Error('区域边界中有无效坐标');
+    }
+    return result;
+}
+
+function manualArcPoints(center, radius, from, to, direction) {
+    const sign = direction === 'CLOCKWISE' ? 1 : -1;
+    const sweep = (sign * (to - from) + 360) % 360;
+    const steps = Math.max(1, Math.ceil(sweep / 5));
+    return Array.from({ length: steps + 1 }, (_, i) =>
+        AeroGeo.destinationPoint(...center, radius, from + sign * sweep * i / steps));
+}
+
+function parseManualCurve(section) {
+    const rules = manualBoundaryRules;
+    const points = [];
+    const masked = section.toUpperCase().replace(/@/g, ' ').replace(
+        new RegExp(rules.coordinate, 'g'), (_, ns, lat, ew, lon, lat2, ns2, lon2, ew2) => {
+            points.push([manualCoordinateDegrees(lat || lat2, 2) * ((ns || ns2) === 'S' ? -1 : 1),
+                manualCoordinateDegrees(lon || lon2, 3) * ((ew || ew2) === 'W' ? -1 : 1)]);
+            return '@' + (points.length - 1) + '@';
+        });
+    const pointsIn = text => Array.from(text.matchAll(/@(\d+)@/g), m => points[Number(m[1])]);
+    const coords = vertices => vertices.map(p => formatPointStandardToken(...p)).join('-');
+    function appendPolygons(fragment, geometries) {
+        let vertices = [], last = 0;
+        function finish() {
+            const ring = AeroGeo.unwrapAndRepairLatLngs(vertices);
+            if (new Set(ring.map(p => p.join(','))).size >= 3) {
+                geometries.push({ type: 'polygon', points: ring, coordinates: coords(ring) });
+            }
+            vertices = [];
         }
+        for (const token of fragment.matchAll(/@(\d+)@/g)) {
+            if (fragment.slice(last, token.index).replace(/\s+/g, '').length > 20) finish();
+            vertices.push(points[token[1]]);
+            last = token.index + token[0].length;
+        }
+        finish();
+    }
+    const radiusOf = groups => {
+        const radius = Number(groups.radius) * rules.units[groups.unit];
+        if (!(radius > 0 && radius < Math.PI * EARTH_RADIUS_KM * 1000)) throw new Error(rules.curveError);
+        return radius;
+    };
+    if (new RegExp(rules.curved).test(masked)) {
+        const sector = masked.match(new RegExp(rules.sector));
+        if (sector && points.length === 1) {
+            const {center: id, start, end, direction} = sector.groups;
+            const center = points[id], radiusMeters = radiusOf(sector.groups);
+            const startBearing = Number(start), endBearing = Number(end);
+            if (startBearing > 360 || endBearing > 360 || startBearing % 360 === endBearing % 360) {
+                throw new Error(rules.curveError);
+            }
+            const ring = [center, ...manualArcPoints(center, radiusMeters, startBearing, endBearing, direction)];
+            return [{ type: 'sector', center, radiusMeters, startBearing, endBearing, direction,
+                points: ring, vertices: [center, ring[1], ring[ring.length - 1]], coordinates: coords(ring) }];
+        }
+        const arc = masked.match(new RegExp(rules.arc));
+        if (arc && masked.match(/\bARC\b/g).length === 1) {
+            const {center: id, end: endId, direction} = arc.groups;
+            const center = points[id], end = points[endId], radiusMeters = radiusOf(arc.groups);
+            const before = pointsIn(masked.slice(0, arc.index)), after = pointsIn(masked.slice(arc.index + arc[0].length));
+            const start = before[before.length - 1];
+            if (start && (start[0] !== end[0] || start[1] !== end[1])) {
+                const from = AeroGeo.initialBearingDeg(...center, ...start);
+                const to = AeroGeo.initialBearingDeg(...center, ...end);
+                const curve = manualArcPoints(center, radiusMeters, from, to, direction);
+                const ring = [...before, ...curve.slice(1, -1), end, ...after];
+                if (new Set(ring.map(p => p.join(','))).size >= 3) {
+                    return [{ type: 'arcPath', center, radiusMeters, direction, points: ring,
+                        vertices: [...before, end, ...after], coordinates: coords(ring) }];
+                }
+            }
+        }
+        throw new Error(rules.curveError);
+    }
+    const matches = rules.circles.flatMap(pattern => Array.from(masked.matchAll(new RegExp(pattern, 'g'))))
+        .sort((a, b) => a.index - b.index);
+    if (!matches.length) throw new Error(rules.curveError);
+    const geometries = [];
+    let end = 0;
+    for (const match of matches) {
+        if (match.index < end) continue;
+        appendPolygons(masked.slice(end, match.index), geometries);
+        const center = points[match.groups.point], radiusMeters = radiusOf(match.groups);
+        const ring = Array.from({ length: 72 }, (_, i) => AeroGeo.destinationPoint(...center, radiusMeters, i * 5));
+        geometries.push({ type: 'circle', center, radiusMeters, coordinates: coords(ring) });
+        end = match.index + match[0].length;
+    }
+    appendPolygons(masked.slice(end), geometries);
+    return geometries;
+}
+
+function parseManualBoundarySection(section) {
+    if (new RegExp(manualBoundaryRules.curved, 'i').test(section) || new RegExp(manualBoundaryRules.circle, 'i').test(section)) {
+        return parseManualCurve(section);
     }
 
     const groups = [];
@@ -230,7 +318,7 @@ async function drawWarning(overrideText = null) {
             ? item.code
             : `CUSTOM-${manualSeqCounter}${parsedResult.items.length > 1 ? `-${idx + 1}` : ''}`;
 
-        const srcKind = item.source_type === 'MSA_NAV' || item.source_type === 'MSI_NAV' ? 'MSA_NAV' : 'MANUAL';
+        const srcKind = getSourceMeta(item.source_type).kind === 'marine' ? item.source_type : 'MANUAL';
         const meta = {
             id: uid,
             code: displayCode,
@@ -317,7 +405,7 @@ async function drawWarning(overrideText = null) {
 function refreshManualPolygonStyles() {
     manualNotams.forEach(item => {
         if (!item.polygon) return;
-        const kind = item.SOURCE === 'MSA_NAV' ? 'marine' : 'aero';
+        const kind = getSourceMeta(item.SOURCE).kind;
         if (item.polygon._baseStyle) item.polygon._baseStyle.kind = kind;
         applyPolygonTacticalPattern(item.polygon, item.color, kind, false);
     });
@@ -465,7 +553,7 @@ function changeManualColor(id, newColor) {
             item.polygon._baseStyle.fillColor = clean;
         }
         if (item.polygon._hudMeta) item.polygon._hudMeta.color = clean;
-        applyPolygonTacticalPattern(item.polygon, clean, item.SOURCE === 'MSA_NAV' ? 'marine' : 'aero', false);
+        applyPolygonTacticalPattern(item.polygon, clean, getSourceMeta(item.SOURCE).kind, false);
     }
     window.GlobeView?.requestRender();
     updateManualList();

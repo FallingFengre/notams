@@ -206,7 +206,7 @@ async function refetchData(force = false) {
         }
         updateStatSummary();
 
-        const hasErrors = data.ERRORS && Object.keys(data.ERRORS).length > 0 && (dict.NUM || 0) === 0;
+        const hasErrors = data.ERRORS && Object.keys(data.ERRORS).length > 0;
         if (hasErrors) {
             setTelemetryStatus('warn', 'DEGRADED');
             const errDetail = Object.entries(data.ERRORS).map(([k, v]) => `${k}: ${v}`).join('; ');

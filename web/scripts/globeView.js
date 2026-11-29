@@ -910,7 +910,7 @@
             manualNotams.forEach(item => {
                 if (!item || !item.polygon || manualVisibleState[item.id] === false || !item.polygon._hudMeta) return;
                 const m = item.polygon._hudMeta;
-                const isMarine = item.SOURCE === 'MSA_NAV';
+                const isMarine = getSourceMeta(item.SOURCE).kind === 'marine';
                 list.push({
                     type: 'manual',
                     id: item.id,

@@ -26,45 +26,6 @@ def preprocess_text(text):
     return text.strip()
 
 
-def parse_coordinates(text):
-    # 预处理：去除多余空格但保留坐标间的分隔
-    text = preprocess_text(text)
-    text_no_space = text.replace(' ', '')
-    
-    coords = []
-    
-    # 格式1: DD-MM.mmN DDD-MM.mmE (空格分隔)
-    pattern1 = r'(\d{1,3})-(\d{1,2})\.(\d{1,2})([NS])\s+(\d{1,3})-(\d{1,2})\.(\d{1,2})([WE])'
-    matches1 = re.findall(pattern1, text)
-    
-    # 格式2: DD-MM.mmN/DDD-MM.mmE (斜杠分隔)
-    pattern2 = r'(\d{1,3})-(\d{1,2})\.(\d{1,2})([NS])/(\d{1,3})-(\d{1,2})\.(\d{1,2})([WE])'
-    matches2 = re.findall(pattern2, text)
-    
-    # 格式3: DD-MM.mmNDDD-MM.mmE (无分隔)
-    pattern3 = r'(\d{1,3})-(\d{1,2})\.(\d{1,2})([NS])(\d{1,3})-(\d{1,2})\.(\d{1,2})([WE])'
-    matches3 = re.findall(pattern3, text_no_space)
-    
-    all_matches = matches1 + matches2 + matches3
-    
-    for match in all_matches:
-        lat_deg, lat_min_int, lat_min_dec, lat_dir, lon_deg, lon_min_int, lon_min_dec, lon_dir = match
-        
-        # 转换分钟小数为秒
-        lat_min = int(lat_min_int)
-        lat_sec = round(int(lat_min_dec) * 60 / 100)
-        lon_min = int(lon_min_int)
-        lon_sec = round(int(lon_min_dec) * 60 / 100)
-        
-        # 格式化为 NDDMMSS EDDDMMSS
-        formatted_lat = f"{lat_dir}{int(lat_deg):02d}{lat_min:02d}{lat_sec:02d}"
-        formatted_lon = f"{lon_dir}{int(lon_deg):03d}{lon_min:02d}{lon_sec:02d}"
-        
-        coords.append(formatted_lat + formatted_lon)
-    
-    return coords
-
-
 def parse_msa_time(time_str, publish_date):
     time_str = preprocess_text(time_str)
     
@@ -200,8 +161,7 @@ def MSA_NAV_SEARCH():
         response.encoding = 'utf-8'
         
         if response.status_code != 200:
-            print(f"[警告] 中国海事局目录页暂受访问限制 (HTTP {response.status_code})，已跳过海事补充源")
-            return result
+            raise requests.HTTPError(f'中国海事局目录请求失败 (HTTP {response.status_code})')
         
         soup = BeautifulSoup(response.text, 'html.parser')
         
@@ -249,8 +209,7 @@ def MSA_NAV_SEARCH():
                 detail_response.encoding = 'utf-8'
                 
                 if detail_response.status_code != 200:
-                    print(f"[警告] 获取详情页失败: {detail_url}")
-                    continue
+                    raise requests.HTTPError(f'中国海事局详情请求失败 (HTTP {detail_response.status_code})')
                 
                 detail_soup = BeautifulSoup(detail_response.text, 'html.parser')
                 
@@ -293,47 +252,28 @@ def MSA_NAV_SEARCH():
                     except Exception as e:
                         print(f"[警告] 检查过期时间失败: {e}")
                 
-                # 7. 解析几何区域与坐标（优先支持多边形及中文圆心/半径禁航区，回退至 DDM 坐标提取）
-                parsed_geoms = parse_areas(raw_text)
-                if parsed_geoms:
-                    for idx, geom in enumerate(parsed_geoms, 1):
-                        area_code = f"{code}_AREA{idx}" if len(parsed_geoms) > 1 else code
-                        result["CODE"].append(area_code)
-                        result["COORDINATES"].append(geom["coordinates"])
-                        result["GEOMETRY"].append(geom)
-                        result["TIME"].append(time_str)
-                        result["TRANSID"].append(article_id or '')
-                        result["RAWMESSAGE"].append(raw_text)
-                        result["SOURCE"].append("MSA_NAV")
-                    print(f"[进度] 解析成功: {code} ({len(parsed_geoms)} 片区域)")
-                    continue
+                areas = parse_areas(raw_text)
+                for idx, geom in enumerate(areas, 1):
+                    area_code = f"{code}_AREA{idx}" if len(areas) > 1 else code
+                    result["CODE"].append(area_code)
+                    result["COORDINATES"].append(geom["coordinates"])
+                    result["GEOMETRY"].append(geom)
+                    result["TIME"].append(time_str)
+                    result["TRANSID"].append(article_id or '')
+                    result["RAWMESSAGE"].append(raw_text)
+                    result["SOURCE"].append("MSA_NAV")
+                print(f"[进度] {code} 解析出 {len(areas)} 片区域")
 
-                coords = parse_coordinates(raw_text)
-                if len(coords) < 3:
-                    print(f"[警告] 坐标点不足: {code}, 找到 {len(coords)} 个")
-                    continue
-
-                coordinates_str = '-'.join(coords)
-
-                # 8. 添加到结果
-                result["CODE"].append(code)
-                result["COORDINATES"].append(coordinates_str)
-                result["GEOMETRY"].append(None)
-                result["TIME"].append(time_str)
-                result["TRANSID"].append(article_id or '')
-                result["RAWMESSAGE"].append(raw_text)
-                result["SOURCE"].append("MSA_NAV")
-
-                print(f"[进度] 解析成功: {code}")
-                
             except Exception as e:
                 print(f"[错误] 解析航警详情失败: {e}")
+                result['ERRORS'] = {'MSA': str(e)}
                 continue
         
         print(f"[进度] 中国海事局海警爬取完成，获取 {len(result['CODE'])} 条有效海警")
         
     except Exception as e:
         print(f"[错误] 爬取中国海事局海警失败: {e}")
+        result['ERRORS'] = {'MSA': str(e)}
     
     return result
 

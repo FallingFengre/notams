@@ -797,14 +797,6 @@ const AeroGeo = {
     },
 
     buildGeoJSON(meta) {
-        const ring = (meta.latlngs || []).map(pt => {
-            let lng = pt[1];
-            if (lng > 180) lng -= 360;
-            return [Number(lng.toFixed(6)), Number(pt[0].toFixed(6))];
-        });
-        if (ring.length >= 3 && (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1])) {
-            ring.push([ring[0][0], ring[0][1]]);
-        }
         const properties = {
             code: meta.code || 'UNKNOWN',
             source: meta.source || '',
@@ -824,10 +816,7 @@ const AeroGeo = {
         const feature = {
             type: 'Feature',
             properties,
-            geometry: {
-                type: 'Polygon',
-                coordinates: [ring],
-            },
+            geometry: boundaryGeoJSON(meta.latlngs || []),
         };
         return JSON.stringify(feature, null, 2);
     },
@@ -984,13 +973,19 @@ function getHudFitOptions(maxZoom = 7) {
     };
 }
 
+function zoneGroupBounds(extent) {
+    const lng = longitudeNear(extent.centerLng, map.getCenter().lng);
+    return L.latLngBounds([extent.centerLat - extent.latSpan / 2, lng - extent.lonSpan / 2],
+        [extent.centerLat + extent.latSpan / 2, lng + extent.lonSpan / 2]);
+}
+
 function locateZoneGroup(layers) {
     const extent = AeroGeo.computeZoneExtent(layers.flatMap(layer => layer._hudMeta.latlngs));
     if (extent.isIntercontinental && window.GlobeView) {
         window.GlobeView.flyToZoneExtent(extent);
         return;
     }
-    const bounds = L.featureGroup(layers).getBounds();
+    const bounds = zoneGroupBounds(extent);
     const options = getHudFitOptions(7);
     if (window.GlobeView?.isActive()) {
         window.GlobeView.diveTo2DBounds(bounds, options);
