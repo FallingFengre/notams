@@ -39,7 +39,7 @@ def check_bundle(executable):
             assert status["lightweight_bundle"] and status["mode"] == "frozen", status
             assert status["realtime_sources"] == ["DAIP", "MSA"], status
             assert status["ca_bundle_exists"] and not status["archive_available"], status
-            for path in ("/", "/scripts/globeView.js", "/scripts/measureGeodesic.js",
+            for path in ("/", "/scripts/globeView.js", "/scripts/geojson.js", "/scripts/measureGeodesic.js",
                          "/statics/geographiclib/geographiclib-geodesic.min.js",
                          "/statics/globe/world-topo.json", "/statics/globe/earth-satellite.jpg"):
                 with opener.open(base + path, timeout=5) as response:
