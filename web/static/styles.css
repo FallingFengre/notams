@@ -2580,3 +2580,208 @@ body[data-low-zoom="1"] .site-pin-wrap:not(:hover) .landing-label {
         bottom: calc(var(--mobile-sheet-height, 44vh) + 58px);
     }
 }
+
+
+/* ==========================================================================
+   13. Google Earth-Style Interactive 3D Tactical Globe View
+   ========================================================================== */
+
+.globe-viewport {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 25;
+    opacity: 0;
+    transform: scale(1.03);
+    transition: opacity 0.30s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.globe-viewport.is-visible {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.globe-gl-canvas,
+.globe-overlay-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.globe-gl-canvas {
+    z-index: 1;
+    pointer-events: none;
+}
+
+.globe-overlay-canvas {
+    z-index: 2;
+    cursor: grab;
+    touch-action: none;
+}
+
+body[data-view-mode="globe"] .leaflet-control-container {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+
+.dock-btn-globe.active {
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.24), rgba(59, 130, 246, 0.24));
+    color: #67e8f9;
+    border-color: rgba(34, 211, 238, 0.48);
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.18);
+}
+
+/* Bottom-right 3D Globe orbital zoom & compass reset controls */
+.globe-controls {
+    position: fixed;
+    right: 12px;
+    bottom: 62px;
+    z-index: 480;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.drawer-open .globe-controls {
+    transform: translateX(calc(-1 * (var(--drawer-width) + var(--hud-gap))));
+}
+
+.globe-ctrl-bar {
+    display: flex;
+    flex-direction: column;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.globe-ctrl-btn {
+    width: 30px;
+    height: 30px;
+    border: none;
+    border-bottom: 1px solid var(--hud-border);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.globe-ctrl-btn:last-child {
+    border-bottom: none;
+}
+
+.globe-ctrl-btn:hover {
+    background: rgba(34, 211, 238, 0.18);
+    color: var(--accent-cyan);
+}
+
+.globe-alt-badge {
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(9, 14, 26, 0.76);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    color: #bae6fd;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+}
+
+/* 3D Globe Floating HUD Detail Card */
+.globe-popup-host {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 30;
+    will-change: transform;
+    transition: opacity 0.14s ease;
+}
+
+.globe-popup-wrapper {
+    position: relative;
+    transform: translate(-50%, -100%);
+    background: rgba(10, 16, 29, 0.94);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 12px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+    min-width: 288px;
+    max-width: 342px;
+    color: var(--text-primary);
+}
+
+.globe-popup-close {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    z-index: 2;
+}
+
+.globe-popup-close:hover {
+    color: #ffffff;
+    background: rgba(148, 163, 184, 0.16);
+}
+
+.globe-popup-tip {
+    position: absolute;
+    left: 50%;
+    bottom: -6px;
+    width: 11px;
+    height: 11px;
+    background: rgba(10, 16, 29, 0.94);
+    border-right: 1px solid rgba(148, 163, 184, 0.28);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+    transform: translateX(-50%) rotate(45deg);
+}
+
+/* Keep command dock & 2D zoom controls clear when drawer is open on laptop widths */
+@media (max-width: 1560px) {
+    body.drawer-open .leaflet-bottom.leaflet-right {
+        margin-bottom: 58px;
+    }
+}
+
+@media (max-width: 1520px) {
+    body.drawer-open .coord-dec {
+        display: none;
+    }
+}
+
+@media (max-width: 768px) {
+    .globe-controls {
+        bottom: 58px;
+        right: 8px;
+    }
+
+    body.drawer-open .globe-controls {
+        transform: translateY(calc(-1 * var(--mobile-sheet-height, 44vh)));
+    }
+
+    .globe-alt-badge {
+        display: none;
+    }
+}

@@ -17,6 +17,9 @@ function syncDrawerLayoutState() {
     if (expandBtn) {
         expandBtn.style.display = isInspectorOpen ? 'none' : 'inline-flex';
     }
+    if (window.GlobeView) {
+        window.GlobeView.requestRender();
+    }
 }
 
 function toggleInspectorDrawer(forceState) {
@@ -475,20 +478,34 @@ function flyToCluster(clusterId) {
     if (!dict || !dict.CLASSIFY || !dict.CLASSIFY[clusterId]) return;
     const codes = dict.CLASSIFY[clusterId];
     const polys = [];
+    const allPts = [];
+    const centroids = [];
     dict.CODE.forEach((c, idx) => {
         if (codes.includes(c) && polygonAuto[idx]) {
             if (visibleState[idx] === false) {
                 visibleState[idx] = true;
                 polygonAuto[idx].addTo(map);
             }
-            polys.push(polygonAuto[idx]);
+            const poly = polygonAuto[idx];
+            polys.push(poly);
+            if (poly._hudMeta?.latlngs) allPts.push(...poly._hudMeta.latlngs);
+            if (poly._hudMeta?.centroid) centroids.push(poly._hudMeta.centroid);
         }
     });
     if (polys.length > 0) {
-        const fg = L.featureGroup(polys);
-        map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
         rebuildTrajectoryGuides();
         updateSidebar();
+        const spanInfo = AeroGeo.computeCorridorSpan(allPts, trajectoryVisible, centroids);
+        if (spanInfo.isIntercontinental && window.GlobeView) {
+            window.GlobeView.flyToCorridor(spanInfo);
+        } else {
+            const fg = L.featureGroup(polys);
+            if (window.GlobeView && window.GlobeView.isActive()) {
+                window.GlobeView.diveTo2DBounds(fg.getBounds(), getHudFitOptions(7));
+            } else {
+                map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
+            }
+        }
     }
 }
 
@@ -552,6 +569,12 @@ function locateToNotam(index, openPopup = false) {
         poly.addTo(map);
         rebuildTrajectoryGuides();
         updateSidebar();
+    }
+    if (window.GlobeView && window.GlobeView.isActive()) {
+        window.GlobeView.diveTo2DBounds(poly.getBounds(), getHudFitOptions(7), () => {
+            if (openPopup && map.hasLayer(poly)) poly.openPopup();
+        });
+        return;
     }
     map.flyToBounds(poly.getBounds(), getHudFitOptions(7));
     if (openPopup) {

@@ -512,6 +512,9 @@ function measureGeodesic(start, end) {
             activeRoute = editing = draft = null;
 
             if (open) {
+                if (window.GlobeView && window.GlobeView.isActive()) {
+                    window.GlobeView.exit({ zoom2D: 4.5, quick: true, toast: '已切回 2D 航图以启用 WGS84 测地线精确选点' });
+                }
                 if (typeof closeAllPopovers === 'function') closeAllPopovers();
                 if (window.isCustomSelecting && window.isCustomSelecting()) {
                     window.cancelCustomSelection();

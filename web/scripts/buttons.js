@@ -152,7 +152,11 @@ document.addEventListener('DOMContentLoaded', () => {
         btn.addEventListener('click', () => setBasemapMode(btn.dataset.basemap));
     });
 
-    // Auxiliary map layer toggles
+    // Auxiliary map layer & 3D Globe toggles
+    document.getElementById('btnToggleGlobe')?.addEventListener('click', () => {
+        if (window.GlobeView) window.GlobeView.toggle();
+    });
+
     const btnSites = document.getElementById('btnToggleSites');
     btnSites?.addEventListener('click', () => {
         const next = !sitesVisible;
@@ -234,6 +238,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!inEditable && window.HudRuler && window.HudRuler.handleEscape()) {
                 return;
             }
+            if (window.GlobeView && window.GlobeView.isActive()) {
+                window.GlobeView.closePopup();
+            }
             closeAllPopovers();
             if (logPanelExpanded) toggleLogPanel(false);
             if (inEditable && e.target?.blur) e.target.blur();
@@ -251,6 +258,9 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (e.key === '3') {
             setBasemapMode('satellite');
             showNotification('已切换至：高清卫星影像', 'info', 1400);
+        } else if (e.key === 'g' || e.key === 'G') {
+            e.preventDefault();
+            if (window.GlobeView) window.GlobeView.toggle();
         } else if (e.key === 'm' || e.key === 'M') {
             e.preventDefault();
             if (window.HudRuler) window.HudRuler.toggle();

@@ -1,0 +1,12 @@
+Offline Globe Assets Attribution
+================================
+
+1. world-topo.json
+   Source: Natural Earth 1:50m Cultural & Physical Vectors (world-atlas)
+   License: Public Domain (CC0 1.0 Universal)
+   URL: https://www.naturalearthdata.com/
+
+2. earth-satellite.jpg
+   Source: NASA Visible Earth — Blue Marble Next Generation
+   License: Public Domain (NASA Earth Observatory)
+   URL: https://visibleearth.nasa.gov/

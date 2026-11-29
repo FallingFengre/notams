@@ -88,6 +88,15 @@
 
             <!-- 态势辅助图层与 WGS84 测距工具开关 -->
             <div class="dock-toggles" role="group" aria-label="态势辅助图层与量算工具">
+                <button id="btnToggleGlobe" class="dock-btn dock-btn-globe" type="button" aria-pressed="false" title="🌍 切换 Google Earth 式 3D 地球 / 2D 航图视图 (快捷键 G)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"/>
+                        <ellipse cx="12" cy="12" rx="4.2" ry="10"/>
+                        <path d="M2.5 9h19M2.5 15h19"/>
+                    </svg>
+                    <span class="dock-btn-label">🌍 地球</span>
+                </button>
+
                 <button id="btnToggleSites" class="dock-btn active" type="button" title="显示/隐藏发射场与回收着陆场矢量地标">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
@@ -230,6 +239,7 @@
             <div class="popover-body">
                 <div class="shortcut-grid">
                     <div class="shortcut-row"><span class="kbd-group"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span><span>暗夜航图 / 浅色矢量 / 卫星影像</span></div>
+                    <div class="shortcut-row"><kbd>G</kbd><span>切换 3D 地球 / 2D 航图视图</span></div>
                     <div class="shortcut-row"><kbd>M</kbd><span>开启 / 关闭 WGS84 测地线测距尺</span></div>
                     <div class="shortcut-row"><kbd>[</kbd><span>折叠 / 展开右侧情报工作台</span></div>
                     <div class="shortcut-row"><kbd>/</kbd><span>聚焦实时态势搜索框</span></div>
@@ -483,6 +493,7 @@
     <script src="statics/leaflet/leaflet-image.js"></script>
     <script src="scripts/notification.js"></script>
     <script src="scripts/scripts.js"></script>
+    <script src="scripts/globeView.js"></script>
     <script src="scripts/measureGeodesic.js"></script>
     <script src="scripts/dataFetching.js"></script>
     <script src="scripts/sidebar.js"></script>

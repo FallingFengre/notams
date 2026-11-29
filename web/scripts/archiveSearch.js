@@ -642,12 +642,18 @@ function hoverHighlightArchiveNotam(idx) {
     if (poly) setSinglePolyHoverStyle(poly, 'primary');
     const row = document.querySelector(`.zone-row[data-arch-idx="${idx}"]`);
     if (row) row.classList.add('is-row-hovered');
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight({ kind: 'archive', idx });
+    }
 }
 
 function hoverUnhighlightArchiveNotam(idx) {
     const poly = polygonArchive[idx];
     if (poly) setSinglePolyHoverStyle(poly, 'reset');
     document.querySelectorAll('.zone-row[data-arch-idx].is-row-hovered').forEach(el => el.classList.remove('is-row-hovered'));
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight(null);
+    }
 }
 
 function locateToArchiveNotam(index, openPopup = false) {
@@ -658,6 +664,12 @@ function locateToArchiveNotam(index, openPopup = false) {
         poly.addTo(map);
         rebuildTrajectoryGuides();
         renderArchiveList();
+    }
+    if (window.GlobeView && window.GlobeView.isActive()) {
+        window.GlobeView.diveTo2DBounds(poly.getBounds(), { padding: [80, 80], maxZoom: 7, duration: 0.65 }, () => {
+            if (openPopup && map.hasLayer(poly)) poly.openPopup();
+        });
+        return;
     }
     map.flyToBounds(poly.getBounds(), { padding: [80, 80], maxZoom: 7, duration: 0.65 });
     if (openPopup) {

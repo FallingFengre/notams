@@ -32,7 +32,7 @@
     function updateBtnState() {
         const selectBtn = document.getElementById('selectAreaBtn');
         if (!selectBtn) return;
-        if (customBounds) {
+        if (customPixelBounds) {
             selectBtn.textContent = '重选框区';
             selectBtn.classList.add('selecting');
         } else {
@@ -61,8 +61,15 @@
         map.keyboard.disable();
     }
 
+    function getActiveCanvasContainer() {
+        if (window.GlobeView && window.GlobeView.isActive()) {
+            return document.getElementById('globeViewport') || document.getElementById('allmap');
+        }
+        return document.getElementById('allmap');
+    }
+
     function startSelection() {
-        const mapContainer = document.getElementById('allmap');
+        const mapContainer = getActiveCanvasContainer();
         if (!mapContainer) return;
         isArmed = true;
         mapContainer.style.cursor = 'crosshair';
@@ -70,21 +77,22 @@
 
         mapContainer.addEventListener('mousedown', onMouseDown);
         mapContainer.addEventListener('touchstart', onTouchStart, { passive: true });
-        showNotification('请在航图上按住鼠标拖拽框选导出区域（按 Esc 取消）', 'info');
+        showNotification('请在视图上按住鼠标拖拽框选导出区域（按 Esc 取消）', 'info');
     }
 
     function cancelSelectionMode() {
         isArmed = false;
         isSelecting = false;
-        const mapContainer = document.getElementById('allmap');
-        if (mapContainer) {
-            mapContainer.style.cursor = '';
-            mapContainer.removeEventListener('mousedown', onMouseDown);
-            mapContainer.removeEventListener('touchstart', onTouchStart);
-            mapContainer.removeEventListener('mousemove', onMouseMove);
-            mapContainer.removeEventListener('mouseup', onMouseUp);
-            mapContainer.removeEventListener('touchmove', onTouchMove);
-            mapContainer.removeEventListener('touchend', onTouchEnd);
+        for (const id of ['allmap', 'globeViewport']) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            el.style.cursor = '';
+            el.removeEventListener('mousedown', onMouseDown);
+            el.removeEventListener('touchstart', onTouchStart);
+            el.removeEventListener('mousemove', onMouseMove);
+            el.removeEventListener('mouseup', onMouseUp);
+            el.removeEventListener('touchmove', onTouchMove);
+            el.removeEventListener('touchend', onTouchEnd);
         }
         removeSelectionBox();
         enableMapInteraction();
@@ -97,7 +105,7 @@
         removeSelectionBox();
         createSelectionBox(startPoint.x, startPoint.y);
 
-        const mapContainer = document.getElementById('allmap');
+        const mapContainer = getActiveCanvasContainer();
         mapContainer.addEventListener('mousemove', onMouseMove);
         mapContainer.addEventListener('mouseup', onMouseUp);
     }
@@ -110,7 +118,7 @@
         removeSelectionBox();
         createSelectionBox(startPoint.x, startPoint.y);
 
-        const mapContainer = document.getElementById('allmap');
+        const mapContainer = getActiveCanvasContainer();
         mapContainer.addEventListener('touchmove', onTouchMove, { passive: false });
         mapContainer.addEventListener('touchend', onTouchEnd);
     }
@@ -158,7 +166,7 @@
     }
 
     function finishSelection(x, y) {
-        const mapContainer = document.getElementById('allmap');
+        const mapContainer = getActiveCanvasContainer();
         const width = Math.abs(x - startPoint.x);
         const height = Math.abs(y - startPoint.y);
         const left = Math.min(x, startPoint.x);
@@ -184,9 +192,13 @@
             height,
         };
 
-        const p1 = map.containerPointToLatLng([cLeft, cTop]);
-        const p2 = map.containerPointToLatLng([cLeft + width, cTop + height]);
-        customBounds = L.latLngBounds(p1, p2);
+        if (map && !(window.GlobeView && window.GlobeView.isActive())) {
+            const p1 = map.containerPointToLatLng([cLeft, cTop]);
+            const p2 = map.containerPointToLatLng([cLeft + width, cTop + height]);
+            customBounds = L.latLngBounds(p1, p2);
+        } else {
+            customBounds = null;
+        }
         updateBtnState();
         showNotification(`已锁定导出选区 (${Math.round(width)}×${Math.round(height)} px)`, 'success');
     }

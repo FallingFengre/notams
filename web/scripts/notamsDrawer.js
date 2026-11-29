@@ -315,7 +315,20 @@ async function drawWarning(overrideText = null) {
     if (swatchDot) swatchDot.style.background = nextCol;
 
     const fg = L.featureGroup(addedPolys);
-    map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
+    const addedPts = [];
+    const addedCentroids = [];
+    addedPolys.forEach(p => {
+        if (p._hudMeta?.latlngs) addedPts.push(...p._hudMeta.latlngs);
+        if (p._hudMeta?.centroid) addedCentroids.push(p._hudMeta.centroid);
+    });
+    const spanInfo = AeroGeo.computeCorridorSpan(addedPts, trajectoryVisible, addedCentroids);
+    if (spanInfo.isIntercontinental && window.GlobeView) {
+        window.GlobeView.flyToCorridor(spanInfo);
+    } else if (window.GlobeView && window.GlobeView.isActive()) {
+        window.GlobeView.diveTo2DBounds(fg.getBounds(), getHudFitOptions(7));
+    } else {
+        map.flyToBounds(fg.getBounds(), getHudFitOptions(7));
+    }
 
     const labelSummary = addedPolys.length > 1
         ? `已解析并绘制 ${parsedResult.base_code || ''} 共 ${addedPolys.length} 片关联区域`
@@ -424,6 +437,9 @@ function hoverHighlightManual(id) {
     }
     const card = document.querySelector(`.cluster-card[data-manual-id="${id}"]`);
     if (card) card.classList.add('is-linked-hover');
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight({ kind: 'manual', id });
+    }
 }
 
 function hoverUnhighlightManual(id) {
@@ -432,6 +448,9 @@ function hoverUnhighlightManual(id) {
         setSinglePolyHoverStyle(item.polygon, 'reset');
     }
     document.querySelectorAll('.cluster-card[data-manual-id].is-linked-hover').forEach(el => el.classList.remove('is-linked-hover'));
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight(null);
+    }
 }
 
 function locateToManualNotam(id, openPopup = false) {
@@ -442,6 +461,12 @@ function locateToManualNotam(id, openPopup = false) {
         item.polygon.addTo(map);
         rebuildTrajectoryGuides();
         updateManualList();
+    }
+    if (window.GlobeView && window.GlobeView.isActive()) {
+        window.GlobeView.diveTo2DBounds(item.polygon.getBounds(), getHudFitOptions(7), () => {
+            if (openPopup && map.hasLayer(item.polygon)) item.polygon.openPopup();
+        });
+        return;
     }
     map.flyToBounds(item.polygon.getBounds(), getHudFitOptions(7));
     if (openPopup) {

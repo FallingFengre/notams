@@ -346,6 +346,7 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
         self.assertIn("telemetryPill", html)
         self.assertIn("commandDock", html)
         self.assertIn("inspectorDrawer", html)
+        self.assertIn("btnToggleGlobe", html)
         self.assertIn("btnToggleMeasure", html)
         self.assertIn("measureHudPanel", html)
         self.assertNotIn("btnInstallKernel", html)
@@ -359,8 +360,11 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
             "/statics/styles.css",
             "/statics/leaflet/leaflet-image.js",
             "/statics/geographiclib/geographiclib-geodesic.min.js",
+            "/statics/globe/world-topo.json",
+            "/statics/globe/earth-satellite.jpg",
             "/scripts/notification.js",
             "/scripts/scripts.js",
+            "/scripts/globeView.js",
             "/scripts/measureGeodesic.js",
             "/scripts/dataFetching.js",
             "/scripts/sidebar.js",

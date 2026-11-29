@@ -62,6 +62,8 @@ const TILE_SOURCES = {
         url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
         options: {
             subdomains: ['1', '2', '3', '4'],
+            minNativeZoom: 3,
+            maxNativeZoom: 18,
             attribution: '&copy; 高德地图',
             crossOrigin: true,
         },
@@ -70,6 +72,8 @@ const TILE_SOURCES = {
         url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
         options: {
             subdomains: ['1', '2', '3', '4'],
+            minNativeZoom: 3,
+            maxNativeZoom: 18,
             attribution: '&copy; 高德卫星影像',
             crossOrigin: true,
         },
@@ -78,6 +82,8 @@ const TILE_SOURCES = {
         url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
         options: {
             subdomains: ['1', '2', '3', '4'],
+            minNativeZoom: 3,
+            maxNativeZoom: 18,
             attribution: '',
             crossOrigin: true,
         },
@@ -889,6 +895,93 @@ const AeroGeo = {
         return `航天落区 · ${countLabel}`;
     },
 
+    computeCorridorSpan(rawPoints, includeMatchedSite = false, centroidsForSite = null) {
+        const pts = [];
+        if (Array.isArray(rawPoints)) {
+            for (const p of rawPoints) {
+                if (!p) continue;
+                const lat = Array.isArray(p) ? Number(p[0]) : Number(p.lat);
+                const lng = Array.isArray(p) ? Number(p[1]) : Number(p.lng);
+                if (!isNaN(lat) && !isNaN(lng)) pts.push([lat, lng]);
+            }
+        }
+        if (includeMatchedSite && Array.isArray(centroidsForSite) && centroidsForSite.length >= 2) {
+            const nearest = this.findNearestLaunchSite(centroidsForSite);
+            if (nearest && nearest.distKm <= 3400) {
+                pts.push([nearest.site.lat, nearest.site.lng]);
+            }
+        }
+        if (pts.length === 0) {
+            return {
+                isIntercontinental: false,
+                latSpan: 0,
+                lonSpan: 0,
+                maxPairDistKm: 0,
+                centerLat: 24.0,
+                centerLng: 112.0,
+                idealGlobeZoom: 2.6,
+            };
+        }
+
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        const stdLons = [];
+        for (const [lat, lng] of pts) {
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+            stdLons.push((((lng + 180) % 360) + 360) % 360 - 180);
+        }
+
+        const latSpan = maxLat - minLat;
+        const minStd = Math.min(...stdLons);
+        const maxStd = Math.max(...stdLons);
+        const spanStd = maxStd - minStd;
+
+        const shiftedLons = stdLons.map(l => (l < 0 ? l + 360 : l));
+        const minShift = Math.min(...shiftedLons);
+        const maxShift = Math.max(...shiftedLons);
+        const spanShift = maxShift - minShift;
+
+        let lonSpan = spanStd;
+        let centerLng = (minStd + maxStd) / 2;
+        if (spanShift < spanStd) {
+            lonSpan = spanShift;
+            centerLng = (minShift + maxShift) / 2;
+            if (centerLng > 180) centerLng -= 360;
+        }
+        const centerLat = (minLat + maxLat) / 2;
+
+        // Sample pairwise max great-circle span
+        let maxPairDistKm = 0;
+        const step = Math.max(1, Math.floor(pts.length / 24));
+        for (let i = 0; i < pts.length; i += step) {
+            for (let j = i + step; j < pts.length; j += step) {
+                const d = this.haversineKm(pts[i][0], pts[i][1], pts[j][0], pts[j][1]);
+                if (d > maxPairDistKm) maxPairDistKm = d;
+            }
+        }
+
+        const maxDegSpan = Math.max(latSpan, lonSpan * Math.max(0.35, Math.cos((centerLat * Math.PI) / 180)));
+        const isIntercontinental = latSpan > 40 || lonSpan > 40 || maxPairDistKm > 3800;
+
+        // Frame full spherical horizon + Rayleigh halo comfortably on intercontinental corridors
+        const halfRad = (Math.max(24, Math.min(130, maxDegSpan)) * 0.5 * Math.PI) / 180;
+        const rawZoom = 2.65 + Math.log2(0.68 / Math.max(0.24, Math.sin(halfRad)));
+        const idealGlobeZoom = isIntercontinental
+            ? Math.max(1.95, Math.min(2.62, rawZoom))
+            : Math.max(2.2, Math.min(3.2, rawZoom));
+
+        return {
+            isIntercontinental,
+            latSpan,
+            lonSpan,
+            maxPairDistKm,
+            centerLat,
+            centerLng,
+            idealGlobeZoom,
+        };
+    },
+
     buildGeoJSON(meta) {
         const ring = (meta.latlngs || []).map(pt => {
             let lng = pt[1];
@@ -1172,6 +1265,9 @@ function setBasemapMode(mode, isInitial = false) {
             window.HudRuler.refreshStyle();
         }
         rebuildTrajectoryGuides();
+        if (window.GlobeView) {
+            window.GlobeView.requestRender();
+        }
     }
 }
 
@@ -1400,6 +1496,7 @@ function setSitesVisibility(visible) {
         }
     });
     updateHainanSitesDisplay();
+    if (window.GlobeView) window.GlobeView.requestRender();
 }
 
 // ==========================================================================
@@ -1409,6 +1506,7 @@ function setSitesVisibility(visible) {
 function setTrajectoryVisibility(visible) {
     trajectoryVisible = Boolean(visible);
     rebuildTrajectoryGuides();
+    if (window.GlobeView) window.GlobeView.requestRender();
 }
 
 function renderClusterGreatCircleGuide(centroids, colorHex) {
@@ -1466,6 +1564,7 @@ function renderClusterGreatCircleGuide(centroids, colorHex) {
 }
 
 function rebuildTrajectoryGuides() {
+    if (window.GlobeView) window.GlobeView.requestRender();
     if (!trajectoryLayerGroup) return;
     trajectoryLayerGroup.clearLayers();
     if (!trajectoryVisible) return;
@@ -1908,6 +2007,9 @@ function hoverHighlightNotam(idx, fromMap = false) {
     if (fromMap && rowEl) {
         rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight({ kind: 'live', idx, clusterId });
+    }
 }
 
 function hoverUnhighlightNotam(idx) {
@@ -1926,6 +2028,9 @@ function hoverUnhighlightNotam(idx) {
     document.querySelectorAll('.zone-row.is-row-hovered').forEach(el => el.classList.remove('is-row-hovered'));
     document.querySelectorAll('.cluster-card.is-linked-hover').forEach(el => el.classList.remove('is-linked-hover'));
     document.querySelectorAll('.timeline-seg.is-hovered').forEach(el => el.classList.remove('is-hovered'));
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight(null);
+    }
 }
 
 function hoverHighlightCluster(clusterId) {
@@ -1936,6 +2041,9 @@ function hoverHighlightCluster(clusterId) {
     });
     const tlSeg = document.querySelector(`.timeline-seg[data-cluster-id="${clusterId}"]`);
     if (tlSeg) tlSeg.classList.add('is-hovered');
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight({ kind: 'cluster', clusterId });
+    }
 }
 
 function hoverUnhighlightCluster(clusterId) {
@@ -1945,6 +2053,9 @@ function hoverUnhighlightCluster(clusterId) {
         if (codes.includes(c)) setSinglePolyHoverStyle(polygonAuto[i], 'reset');
     });
     document.querySelectorAll('.timeline-seg.is-hovered').forEach(el => el.classList.remove('is-hovered'));
+    if (window.GlobeView) {
+        window.GlobeView.setExternalHighlight(null);
+    }
 }
 
 // Initialize Leaflet map immediately on script load

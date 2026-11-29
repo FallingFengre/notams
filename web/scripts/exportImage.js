@@ -44,6 +44,41 @@ function collectAllVisibleDropZones() {
     return all;
 }
 
+async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = false) {
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    const ext = format === 'jpeg' ? 'jpg' : 'png';
+    const viewPrefix = isGlobeMode ? 'GLOBE_' : '';
+    const fileName = `NOTAMS_${viewPrefix}${currentBasemapMode.toUpperCase()}_${stamp}.${ext}`;
+    const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const dataURL = outCanvas.toDataURL(mime, format === 'jpeg' ? 0.92 : 1.0);
+
+    if (isPyWebView) {
+        try {
+            const resp = await fetch('/save_image', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ default_name: fileName, data_url: dataURL }),
+            });
+            const res = await resp.json();
+            if (res.success) {
+                showNotification(`态势图已保存至 ${res.filePath}`, 'success');
+            } else if (res.fallback_download) {
+                triggerBrowserDownload(dataURL, fileName);
+                showNotification(`已导出高清态势图 ${fileName}`, 'success');
+            } else {
+                showNotification(res.message || '已取消保存', 'info');
+            }
+        } catch (_saveErr) {
+            triggerBrowserDownload(dataURL, fileName);
+            showNotification(`已导出高清态势图 ${fileName}`, 'success');
+        }
+    } else {
+        triggerBrowserDownload(dataURL, fileName);
+        showNotification(`已导出高清态势图 ${fileName} (x${quality})`, 'success');
+    }
+}
+
 async function exportMapAsImage() {
     const exportBtn = document.getElementById('btnExportImage');
     if (!exportBtn) return;
@@ -60,27 +95,61 @@ async function exportMapAsImage() {
         const range = document.getElementById('exportRange')?.value || 'current';
         const format = document.getElementById('exportFormat')?.value || 'png';
         const quality = parseInt(document.getElementById('exportQuality')?.value || '2', 10) || 2;
+        const inGlobeMode = Boolean(window.GlobeView && window.GlobeView.isActive());
 
         let cropBounds = null;
         if (range === 'custom') {
-            const customBounds = window.getCustomBounds ? window.getCustomBounds() : null;
             const customPixelBounds = window.getCustomPixelBounds ? window.getCustomPixelBounds() : null;
-            if (!customBounds || !customPixelBounds) {
-                showNotification('请先点击「框选区域」在地图上划定导出范围', 'warning');
+            if (!customPixelBounds) {
+                showNotification('请先点击「框选区域」在视图上划定导出范围', 'warning');
                 exportBtn.innerHTML = originalHtml;
                 exportBtn.disabled = false;
                 return;
             }
             cropBounds = customPixelBounds;
         } else if (range === 'full') {
-            const visiblePolys = collectAllVisibleDropZones();
-            if (visiblePolys.length > 0) {
-                const fg = L.featureGroup(visiblePolys);
-                map.fitBounds(fg.getBounds(), { padding: [36, 36], animate: false });
-                await new Promise(resolve => setTimeout(resolve, 450));
+            if (inGlobeMode) {
+                await window.GlobeView.fitAllVisibleZones({ immediate: true });
             } else {
-                showNotification('当前没有可见落区，将按当前地图视野导出', 'info');
+                const visiblePolys = collectAllVisibleDropZones();
+                if (visiblePolys.length > 0) {
+                    const fg = L.featureGroup(visiblePolys);
+                    map.fitBounds(fg.getBounds(), { padding: [36, 36], animate: false });
+                    await new Promise(resolve => setTimeout(resolve, 450));
+                } else {
+                    showNotification('当前没有可见落区，将按当前地图视野导出', 'info');
+                }
             }
+        }
+
+        if (inGlobeMode) {
+            const renderedGlobe = await window.GlobeView.renderExportCanvas(quality, pct => setProgress(pct));
+            let outCanvas = renderedGlobe;
+            if (cropBounds) {
+                const cropped = document.createElement('canvas');
+                cropped.width = Math.max(1, Math.round(cropBounds.width * quality));
+                cropped.height = Math.max(1, Math.round(cropBounds.height * quality));
+                const cCtx = cropped.getContext('2d');
+                cCtx.drawImage(
+                    renderedGlobe,
+                    cropBounds.minX * quality,
+                    cropBounds.minY * quality,
+                    cropBounds.width * quality,
+                    cropBounds.height * quality,
+                    0,
+                    0,
+                    cropped.width,
+                    cropped.height
+                );
+                outCanvas = cropped;
+            }
+            if (range === 'custom' && window.resetCustomSelection) {
+                window.resetCustomSelection();
+            }
+            exportBtn.innerHTML = originalHtml;
+            exportBtn.disabled = false;
+            await saveOrDownloadCanvas(outCanvas, format, quality, true);
+            return;
         }
 
         leafletImageEnhanced(
@@ -119,37 +188,7 @@ async function exportMapAsImage() {
                     window.resetCustomSelection();
                 }
 
-                const now = new Date();
-                const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
-                const ext = format === 'jpeg' ? 'jpg' : 'png';
-                const fileName = `NOTAMS_${currentBasemapMode.toUpperCase()}_${stamp}.${ext}`;
-                const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
-                const dataURL = outCanvas.toDataURL(mime, format === 'jpeg' ? 0.92 : 1.0);
-
-                if (isPyWebView) {
-                    try {
-                        const resp = await fetch('/save_image', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ default_name: fileName, data_url: dataURL }),
-                        });
-                        const res = await resp.json();
-                        if (res.success) {
-                            showNotification(`态势图已保存至 ${res.filePath}`, 'success');
-                        } else if (res.fallback_download) {
-                            triggerBrowserDownload(dataURL, fileName);
-                            showNotification(`已导出高清态势图 ${fileName}`, 'success');
-                        } else {
-                            showNotification(res.message || '已取消保存', 'info');
-                        }
-                    } catch (_saveErr) {
-                        triggerBrowserDownload(dataURL, fileName);
-                        showNotification(`已导出高清态势图 ${fileName}`, 'success');
-                    }
-                } else {
-                    triggerBrowserDownload(dataURL, fileName);
-                    showNotification(`已导出高清态势图 ${fileName} (x${quality})`, 'success');
-                }
+                await saveOrDownloadCanvas(outCanvas, format, quality, false);
             },
             {
                 scale: quality,
