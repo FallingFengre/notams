@@ -61,7 +61,7 @@ function formatPointStandardToken(lat, lng) {
 
 // Offline client-side multi-format fallback (polygon + circle) if backend API is unavailable
 function parseManualFallbackClient(rawText) {
-    const cleaned = String(rawText || '').replace(/\{[^}]+\}|%[^%]+%/g, ' ').trim();
+    const cleaned = String(rawText || '').normalize('NFKC').replace(/\{[^}]*\}|%[^%]*%/g, ' ').trim();
     if (!cleaned) throw new Error('请输入航警报文或坐标串');
 
     const codeMatch = cleaned.toUpperCase().match(/\b([A-Z]\d{4}\/\d{2})\b/);
@@ -73,8 +73,40 @@ function parseManualFallbackClient(rawText) {
     const timeMatch = cleaned.toUpperCase().match(/(\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4}\s+UNTIL\s+\d{1,2}\s+[A-Z]{3}\s+\d{2}:\d{2}\s+\d{4})/);
     const timeStr = timeMatch ? timeMatch[1] : '';
 
+    const body = cleaned.match(/(?:^|[^A-Z0-9])E\)\s*([\s\S]*?)(?=\s+[FG]\)|\s+CREATED:|$)/i);
+    const boundary = body?.[1] ?? (/\bQ\)/i.test(cleaned) ? '' : cleaned);
+    const sections = boundary.split(/\b(?:AREA|ZONE)\s+[A-Z0-9]+\s*[:.)]|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]/i);
+    const geometries = sections.flatMap(parseManualBoundarySection);
+    if (!geometries.length) {
+        throw new Error('未能提取出有效的区域几何（至少需要 3 个不共点顶点或明确的圆心与半径）');
+    }
+    const items = geometries.map((geometry, i) => {
+        const desc = AeroGeo.describeGeometry(geometry, geometry.coordinates, geometry.points);
+        return {
+            code: geometries.length > 1 ? `${baseCode}_AREA${i + 1}` : baseCode,
+            base_code: baseCode,
+            fir,
+            time: timeStr,
+            altitude: msaMatch ? '海面 SFC' : '0 ~ INF 米',
+            geometry,
+            geometry_type: geometry.type,
+            center: geometry.center,
+            radius_meters: geometry.radiusMeters,
+            coordinates: geometry.coordinates,
+            latlngs: desc.latlngs,
+            vertex_count: desc.vertexCount,
+            area_km2: desc.areaKm2,
+            antimeridian_wrapped: desc.latlngs.some(p => p[1] > 180),
+            repaired: false,
+            source_type: sourceType,
+        };
+    });
+    return { success: true, parser: 'ClientFallback', base_code: baseCode, items };
+}
+
+function parseManualBoundarySection(section) {
     const unitMap = { NM: 1852, KM: 1000, M: 1, '海里': 1852, '公里': 1000, '千米': 1000, '米': 1 };
-    const circleMatch = cleaned.toUpperCase().match(
+    const circleMatch = section.match(
         /CENT(?:ER|RE)(?:ED|D)?\s*(?:(?:AT|ON)\s*)?(?:POSITION\s*)?([NS]\s*\d{4,6}\s*[EW]\s*\d{5,7}|\d{4,6}\s*[NS]\s*\d{5,7}\s*[EW])[\s,]*(?:WITH\s+)?(?:A\s+)?RADIUS\s*(?:OF\s*)?(\d+(?:\.\d+)?)\s*(NM|KM|M|海里|公里|千米|米)/i
     );
     if (circleMatch) {
@@ -82,7 +114,7 @@ function parseManualFallbackClient(rawText) {
         const unit = circleMatch[3].toUpperCase();
         const radiusMeters = parseFloat(circleMatch[2]) * (unitMap[unit] || unitMap[circleMatch[3]] || 1000);
         if (centerPt && radiusMeters > 0) {
-            const geom = {
+            return [{
                 type: 'circle',
                 center: centerPt,
                 radiusMeters,
@@ -90,36 +122,13 @@ function parseManualFallbackClient(rawText) {
                     const p = AeroGeo.destinationPoint(centerPt[0], centerPt[1], radiusMeters, k * 5);
                     return formatPointStandardToken(p[0], p[1]);
                 }).join('-'),
-            };
-            const desc = AeroGeo.describeGeometry(geom, geom.coordinates);
-            return {
-                success: true,
-                parser: 'ClientFallback',
-                items: [{
-                    code: baseCode,
-                    base_code: baseCode,
-                    fir,
-                    time: timeStr,
-                    altitude: msaMatch ? '海面 SFC' : '0 ~ INF 米',
-                    geometry: geom,
-                    geometry_type: 'circle',
-                    center: centerPt,
-                    radius_meters: radiusMeters,
-                    coordinates: geom.coordinates,
-                    latlngs: desc.latlngs,
-                    vertex_count: 1,
-                    area_km2: desc.areaKm2,
-                    antimeridian_wrapped: desc.latlngs.some(p => p[1] > 180),
-                    repaired: false,
-                    source_type: sourceType,
-                }],
-            };
+            }];
         }
     }
 
     const groups = [];
     const ddmRe = /(\d{1,2})-(\d{1,2})\.(\d{1,3})\s*([NS])[\s/,;、\-]*(\d{1,3})-(\d{1,2})\.(\d{1,3})\s*([EW])/gi;
-    const ddmMatches = [...cleaned.matchAll(ddmRe)];
+    const ddmMatches = [...section.matchAll(ddmRe)];
     if (ddmMatches.length >= 3) {
         let cur = [];
         let lastEnd = null;
@@ -138,7 +147,7 @@ function parseManualFallbackClient(rawText) {
 
     if (groups.length === 0) {
         const tokenRe = /([NS]\s*\d{4,6}(?:\.\d+)?\s*[EW]\s*\d{5,7}(?:\.\d+)?|\d{4,6}(?:\.\d+)?\s*[NS][\s\-]*\d{5,7}(?:\.\d+)?\s*[EW])/gi;
-        const matches = [...cleaned.matchAll(tokenRe)];
+        const matches = [...section.matchAll(tokenRe)];
         let cur = [];
         let prevEnd = null;
         for (const m of matches) {
@@ -153,35 +162,17 @@ function parseManualFallbackClient(rawText) {
         if (cur.length >= 3) groups.push(cur);
     }
 
-    const items = [];
-    const multi = groups.length > 1;
-    groups.forEach((grp, i) => {
+    const geometries = [];
+    for (const grp of groups) {
         const latlngs = AeroGeo.unwrapAndRepairLatLngs(grp);
-        if (latlngs.length < 3) return;
-        const metrics = AeroGeo.computeMetrics(latlngs);
-        const coordsStr = latlngs.map(p => formatPointStandardToken(p[0], p[1])).join('-');
-        items.push({
-            code: multi ? `${baseCode}_AREA${i + 1}` : baseCode,
-            base_code: baseCode,
-            fir,
-            time: timeStr,
-            altitude: msaMatch ? '海面 SFC' : '0 ~ INF 米',
-            geometry: { type: 'polygon', points: latlngs, coordinates: coordsStr },
-            geometry_type: 'polygon',
-            coordinates: coordsStr,
-            latlngs,
-            vertex_count: latlngs.length,
-            area_km2: metrics.areaKm2,
-            antimeridian_wrapped: latlngs.some(p => p[1] > 180),
-            repaired: false,
-            source_type: sourceType,
+        if (latlngs.length < 3) continue;
+        geometries.push({
+            type: 'polygon',
+            points: latlngs,
+            coordinates: latlngs.map(p => formatPointStandardToken(p[0], p[1])).join('-'),
         });
-    });
-
-    if (items.length === 0) {
-        throw new Error('未能提取出有效的区域几何（至少需要 3 个不共点顶点或明确的圆心与半径）');
     }
-    return { success: true, parser: 'ClientFallback', items };
+    return geometries;
 }
 
 async function drawWarning(overrideText = null) {
@@ -205,17 +196,21 @@ async function drawWarning(overrideText = null) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ raw: text }),
         });
+        if (resp.status === 400 || resp.status === 422) {
+            const rejection = await resp.json().catch(() => ({}));
+            showNotification(rejection.error || '未识别到可绘制的区域', 'error');
+            return;
+        }
         const body = await resp.json();
         if (!resp.ok || !body.success) {
             throw new Error(body.error || `解析失败 (${resp.status})`);
         }
         parsedResult = body;
-    } catch (apiErr) {
+    } catch {
         try {
             parsedResult = parseManualFallbackClient(text);
         } catch (fallbackErr) {
-            showNotification(apiErr.message || fallbackErr.message, 'error');
-            if (btnDraw) btnDraw.disabled = false;
+            showNotification(fallbackErr.message, 'error');
             return;
         }
     } finally {

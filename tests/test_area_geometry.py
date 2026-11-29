@@ -69,6 +69,22 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
         self.assertAlmostEqual(parse_areas(text)[0]["points"][0][0], 12)
         self.assertEqual(parse_areas("Q) AAAA/QWMLW/IV/BO/W/000/999/1200N01000E010"), [])
 
+    def test_manual_geometry_uses_only_vertices_from_the_same_body_area(self):
+        client = app.test_client()
+        header = "A0001/26 NOTAMN\nQ) ZZZZ/QTEST/IV/BO/W/000/999/1200N01000E001\n"
+        pair = "1300N01100E-1400N01100E"
+        for route, key, rejected in (("/parse_areas", "text", 422), ("/api/parse_manual", "raw", 400)):
+            for body in ("", "E) " + pair, "E) " + pair + "\nF) 1400N01200E",
+                         "E) AREA A: " + pair + " AREA B: 1400N01200E"):
+                with self.subTest(route=route, body=body):
+                    response = client.post(route, json={key: header + body})
+                    self.assertEqual(response.status_code, rejected)
+                    self.assertFalse(response.get_json().get("GEOMETRY"))
+            response = client.post(route, json={key: header + "E) " + pair + "-1400N01200E"})
+            self.assertEqual(response.status_code, 200)
+            (area,) = response.get_json()["GEOMETRY"]
+            self.assertEqual(area["points"], [[13, 11], [14, 11], [14, 12]])
+
     def test_explicit_sector_and_arc(self):
         (sector,) = parse_areas(
             "PART OF A CIRCLE CENTERED AT N100000E0100000 RADIUS OF 10KM "

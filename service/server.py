@@ -30,7 +30,7 @@ else:
     filedialog = win32clipboard = None
 
 import config
-from service.area_geometry import parse_areas
+from service.area_geometry import boundary_sections, parse_areas
 from service.fetch.FNS_NOTAM_ARCHIVE_SEARCH import FNS_NOTAM_ARCHIVE_SEARCH
 from service.fetch.FNS_NOTAM_SEARCH import FNS_NOTAM_SEARCH
 from service.fetch.MSA_NAV_SEARCH import MSA_NAV_SEARCH, parse_msa_time
@@ -557,9 +557,8 @@ def _normalize_and_repair_lonlat_ring(
     }
 
 
-def _extract_fallback_coord_groups(raw_text: str) -> Tuple[List[List[Tuple[float, float]]], str]:
+def _extract_fallback_coord_groups(cleaned: str) -> Tuple[List[List[Tuple[float, float]]], str]:
     """Extract multi-area coordinate groups from MSA, MSI, DMS symbol, or summary NOTAM formats."""
-    cleaned = re.sub(r'\{[^}]+\}|%[^%]+%', ' ', raw_text)
 
     # 1. MSA / MSI degree-decimal-minute formats: DD-MM.mmN[/ ]DDD-MM.mmE
     ddm_pattern = re.compile(
@@ -591,9 +590,9 @@ def _extract_fallback_coord_groups(raw_text: str) -> Tuple[List[List[Tuple[float
 
     # 2. DMS symbol format: 19°14′25″N 112°28′12″E
     dms_sym_pattern = re.compile(
-        r'(\d{1,2})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*[″"秒]?\s*([NS])'
+        r'(\d{1,2})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*(?:′′|[″"秒])?\s*([NS])'
         r'[\s/,;、\-]*'
-        r'(\d{1,3})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*[″"秒]?\s*([EW])',
+        r'(\d{1,3})\s*[°度]\s*(\d{1,2})\s*[′\'分]\s*(\d{1,2}(?:\.\d+)?)?\s*(?:′′|[″"秒])?\s*([EW])',
         re.IGNORECASE,
     )
     dms_matches = list(dms_sym_pattern.finditer(cleaned))
@@ -751,43 +750,25 @@ def parse_manual_notam(raw_text: str) -> Dict[str, Any]:
                 "repaired": norm["repaired"],
             })
 
-    # 3. Fallback multi-format extractor (e.g. DMS with ′/″ symbols or NotamParser legacy areas)
-    if not normalized_areas:
-        raw_areas: List[List[Tuple[float, float]]] = []
-        if icao_parser.areas:
-            raw_areas = [area for area in icao_parser.areas if len(area) >= 3]
-        elif icao_parser.sized_areas:
-            raw_areas = list(icao_parser.sized_areas)
-
-        for area in raw_areas:
-            norm = _normalize_and_repair_lonlat_ring(area)
-            if norm:
-                normalized_areas.append({
-                    "geometry": {
-                        "type": "polygon",
-                        "points": [tuple(p) for p in norm["latlngs"]],
-                        "coordinates": norm["coordinates"],
-                    },
-                    "geometry_type": "polygon",
-                    **norm,
-                })
-
+    # 3. Apply legacy coordinate formats to each published section independently.
     if not normalized_areas:
         parser_used = "FallbackMultiFormat"
-        fallback_groups, detected_source = _extract_fallback_coord_groups(text)
-        source_type = detected_source
-        for grp in fallback_groups:
-            norm = _normalize_and_repair_lonlat_ring(grp)
-            if norm:
-                normalized_areas.append({
-                    "geometry": {
-                        "type": "polygon",
-                        "points": [tuple(p) for p in norm["latlngs"]],
-                        "coordinates": norm["coordinates"],
-                    },
-                    "geometry_type": "polygon",
-                    **norm,
-                })
+        for section in boundary_sections(text):
+            groups, detected_source = _extract_fallback_coord_groups(section)
+            if groups and not base_code and source_type == "ICAO_NOTAM":
+                source_type = detected_source
+            for group in groups:
+                norm = _normalize_and_repair_lonlat_ring(group)
+                if norm:
+                    normalized_areas.append({
+                        "geometry": {
+                            "type": "polygon",
+                            "points": [tuple(p) for p in norm["latlngs"]],
+                            "coordinates": norm["coordinates"],
+                        },
+                        "geometry_type": "polygon",
+                        **norm,
+                    })
 
     if not normalized_areas:
         raise ValueError("未能从输入内容中提取出有效的区域几何（请提供至少 3 个不共点顶点，或明确的圆心与半径）")
