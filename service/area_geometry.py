@@ -6,16 +6,30 @@ import re
 import unicodedata
 
 
-def _component(width):
-    return rf'(?:\d{{1,{width}}}[-°]\s*\d{{1,2}}\.\d+|\d{{{width}}}\s*\d{{2}}(?:\s*\d{{2}}(?:\.\d+)?)?)'
+def _coordinate_pair(*, manual=False):
+    def component(width):
+        degrees = rf'\d{{{width}}}'
+        ddm = rf'\d{{1,{width}}}[-°]\s*\d{{1,2}}\.\d+'
+        dms = degrees + r'\s*\d{2}(?:\s*\d{2}(?:\.\d+)?)?'
+        # Legacy pasted coordinates can have decimal minutes or zero-padded seconds.
+        compact = '|' + degrees + r'\d{2,}(?:\.\d+)?' if manual else ''
+        return rf'(?:{ddm}|{dms}{compact})'
+
+    lat, lon = component(2), component(3)
+    separator = r'[\s,/;、-]*' if manual else r'[\s,/]*'
+    prefix = rf'([NS])\s*({lat}){separator}([EW])\s*({lon})'
+    suffix = rf'({lat})\s*([NS]){separator}({lon})\s*([EW])'
+    if manual:
+        # Compact pasted lists may have no delimiter between consecutive points.
+        return re.compile(rf'{prefix}(?!\d|\.\d)|(?<!\d){suffix}')
+    return re.compile(rf'(?<!\d)(?:{prefix}|{suffix})(?!\d|\.\d)')
 
 
-_LAT, _LON = _component(2), _component(3)
-_SEPARATOR = r'[\s,/]*'
-PUBLISHED_COORDINATE = re.compile(
-    rf'(?<!\d)(?:([NS])\s*({_LAT}){_SEPARATOR}([EW])\s*({_LON})'
-    rf'|({_LAT})\s*([NS]){_SEPARATOR}({_LON})\s*([EW]))(?!\d|\.\d)'
-)
+PUBLISHED_COORDINATE = _coordinate_pair()
+_MANUAL_COORDINATE = _coordinate_pair(manual=True)
+_COORDINATE_FRAGMENT = re.compile(r'(?<![A-Z0-9])[NSEW]\s*\d|\d\s*[NSEW](?![A-Z])')
+_INVALID_COORDINATE = '区域边界中有无效坐标，请核对每个顶点的经纬度。'
+_INCOMPLETE_POLYGON = '区域几何不完整，每个多边形至少需要 3 个不同顶点。'
 _POINT = re.compile(r'@(\d+)@')
 _CENTRE = r'CENT(?:ER|RE)(?:ED|D)?\s*(?:(?:AT|ON)\s*)?(?:POSITION\s*)?'
 _RADIUS = r'(?P<radius>\d+(?:\.\d+)?)\s*(?P<unit>NM|KM|M|海里|公里|千米|米)(?![A-Z])'
@@ -52,7 +66,9 @@ def browser_boundary_rules():
         return pattern.pattern.replace('(?P<', '(?<')
 
     return {
-        'areaLabel': js(_AREA_LABEL), 'coordinate': js(PUBLISHED_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
+        'areaLabel': js(_AREA_LABEL), 'coordinate': js(_MANUAL_COORDINATE), 'curved': js(_CURVED_BOUNDARY),
+        'coordinateFragment': js(_COORDINATE_FRAGMENT), 'coordinateError': _INVALID_COORDINATE,
+        'polygonError': _INCOMPLETE_POLYGON,
         'sector': js(_SECTOR), 'arc': js(_ARC), 'circle': js(_CIRCLE_BOUNDARY),
         'circles': [js(pattern) for pattern in _CIRCLES], 'units': _UNITS, 'curveError': _UNSUPPORTED_CURVE,
     }
@@ -63,8 +79,11 @@ def _degrees(token, width):
         degree, minutes = re.split('[-°]', token)
         seconds = 0
     else:
-        degree, minutes = token[:width], token[width:width + 2]
-        seconds = float(token[width + 2:] or 0)
+        degree, rest = token[:width], token[width:]
+        if len(rest.partition('.')[0]) > 2:
+            minutes, seconds = rest[:2], float(rest[2:])
+        else:
+            minutes, seconds = rest, 0
     degree, minutes = int(degree), float(minutes)
     limit = 90 if width == 2 else 180
     if minutes >= 60 or seconds >= 60 or degree > limit or (degree == limit and (minutes or seconds)):
@@ -165,7 +184,7 @@ def _curved_area(section, points):
     return None
 
 
-def _polygon_areas(text, points, labels):
+def _polygon_areas(text, points, labels, strict):
     groups = [[]]
     end = 0
     for token in _POINT.finditer(text):
@@ -176,6 +195,8 @@ def _polygon_areas(text, points, labels):
         end = token.end()
     for group in groups:
         vertices = [points[index] for index in group]
+        if strict and vertices and len(set(vertices)) < 3:
+            raise ValueError(_INCOMPLETE_POLYGON)
         if len(set(vertices)) >= 3:
             yield {
                 'type': 'polygon',
@@ -216,13 +237,16 @@ def parse_areas(text, *, strict=False):
         labels.append(_compact(point, minutes_only))
         return f'@{len(points) - 1}@'
 
+    coordinate = _MANUAL_COORDINATE if strict else PUBLISHED_COORDINATE
     areas = []
     for boundary in boundary_sections(text):
-        section = PUBLISHED_COORDINATE.sub(tokenize, boundary)
+        section = coordinate.sub(tokenize, boundary)
         if 'INVALID_COORDINATE' in section:
             if strict:
-                raise ValueError('区域边界中有无效坐标')
+                raise ValueError(_INVALID_COORDINATE)
             continue
+        if strict and _POINT.search(section) and _COORDINATE_FRAGMENT.search(section):
+            raise ValueError(_INVALID_COORDINATE)
         if _CURVED_BOUNDARY.search(section):
             curved_area = _curved_area(section, points)
             if curved_area:
@@ -242,7 +266,7 @@ def parse_areas(text, *, strict=False):
         for match in circles:
             if match.start() < end:
                 continue
-            areas.extend(_polygon_areas(section[end:match.start()], points, labels))
+            areas.extend(_polygon_areas(section[end:match.start()], points, labels, strict))
             center = points[int(match['point'])]
             radius = float(match['radius']) * _UNITS[match['unit']]
             if 0 < radius < math.pi * _EARTH_RADIUS_METERS:
@@ -257,5 +281,5 @@ def parse_areas(text, *, strict=False):
             elif strict:
                 raise ValueError(_UNSUPPORTED_CURVE)
             end = match.end()
-        areas.extend(_polygon_areas(section[end:], points, labels))
+        areas.extend(_polygon_areas(section[end:], points, labels, strict))
     return areas

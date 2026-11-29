@@ -156,6 +156,7 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
         fixtures = Path(__file__).parent / "fixtures"
         legacy = json.loads((fixtures / "msi-area-times-legacy.json").read_text())
         v2 = json.loads((fixtures / "msi-area-times-v2.json").read_text())
+        v3 = json.loads((fixtures / "msi-area-times-within-v3.json").read_text())
         raw = legacy["data"]["RAWMESSAGE"][0]
         expected_times = ["01 JAN 01:00 2026 UNTIL 01 JAN 05:00 2026",
                           "02 JAN 02:00 2026 UNTIL 02 JAN 06:00 2026"]
@@ -169,7 +170,7 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
               patch.multiple(config, FETCH_DAIP=False, FETCH_FNS=False, FETCH_DINS=False, FETCH_MSA=False,
                              FETCH_MSI=True, MSI_NAV_AREAS=["TEST"], MSI_DNC_REGIONS=[])):
             cache = Path(tmp) / "msi.json"
-            for name, old in (("fresh", None), ("current cache", None), ("v2", v2), ("unversioned", legacy)):
+            for name, old in (("fresh", None), ("current cache", None), ("v2", v2), ("unversioned", legacy), ("v3 WITHIN", v3)):
                 with self.subTest(name=name):
                     if old:
                         cache.write_text(json.dumps(dict(old, timestamp=datetime.now().isoformat())))
@@ -177,12 +178,19 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
                     self.assertEqual(result["CODE"], ["HYDROLANT 123/26 AREA 1", "HYDROLANT 123/26 AREA 2"])
                     self.assertEqual(result["TIME"], expected_times)
                     self.assertEqual(result["COORDINATES"], expected_rings)
-                    self.assertEqual(result["RAWMESSAGE"], [raw, raw])
+                    expected_raw = old["data"]["RAWMESSAGE"][0] if old else raw
+                    self.assertEqual(result["RAWMESSAGE"], [expected_raw] * 2)
                     self.assertEqual(result["SOURCE"], ["MSI_NAV", "MSI_NAV"])
                     self.assertEqual(fetch.call_count, 1)
 
         first_time, second_time = "010100Z TO 010500Z JAN 26", "020200Z TO 020600Z JAN 26"
         a, b = expected_rings
+        for first, second in (("IN", "IN"), ("WITHIN", "WITHIN"), ("IN", "WITHIN"), ("WITHIN", "IN")):
+            with self.subTest(first=first, second=second):
+                text = raw.replace(" IN AREA 1 ", f" {first} AREA 1 ").replace(" IN AREA 2 ", f" {second} AREA 2 ")
+                areas = extract_areas_with_time(text, 2026)
+                self.assertEqual([("-".join(points), time) for _, points, time in areas],
+                                 list(zip(expected_rings, expected_times)))
         for phrase, times in (
             (f"{first_time}. AREA A IS BOUNDED BY {a}. AREA B BOUND BY {b}", [expected_times[0]] * 2),
             (f"AREA A: {first_time} IN AREA BOUNDED BY {a}. AREA B: {second_time} IN AREA BOUNDED BY {b}", expected_times),

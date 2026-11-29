@@ -15,7 +15,8 @@ from service.paths import get_cache_path
 
 # 调试模式：True时不过滤过期航警
 DEBUG = False
-CACHE_GEOMETRY_VERSION = 3
+CACHE_GEOMETRY_VERSION = 4
+_AREA_PREPOSITION = r'\b(?:IN|WITHIN)\b'
 
 MONTHS = {'JAN':1,'FEB':2,'MAR':3,'APR':4,'MAY':5,'JUN':6,
           'JUL':7,'AUG':8,'SEP':9,'OCT':10,'NOV':11,'DEC':12}
@@ -390,11 +391,11 @@ def check_against_blacklist(coords):
 
 
 def _published_areas_with_time(sections, base_year, daily_prefix):
-    # In "time IN AREA n", the label splits the time from its boundary.
+    # In "time IN/WITHIN AREA n", the label splits the time from its boundary.
     # Move only the schedule after the preceding boundary, preserving its geometry.
     for i in range(1, len(sections)):
         previous = sections[i - 1]
-        if not re.search(r'\bIN\s*$', previous):
+        if not re.search(_AREA_PREPOSITION + r'\s*$', previous):
             continue
         last_vertex = max((m.end() for m in PUBLISHED_COORDINATE.finditer(previous)), default=0)
         # An earlier complete sentence may describe the preceding area's own time.
@@ -448,7 +449,8 @@ def extract_areas_with_time(msg_text, base_year):
         return _published_areas_with_time(sections, base_year, prefix_daily_text)
     
     # 尝试匹配带独立时间的多区域格式（时间在区域描述中）
-    area_with_time_pattern = r'[A-Z]\.\s+(\d{4}Z\s+TO\s+\d{4}Z)\s+IN\s+AREAS?\s+BOUND\s+BY\s+((?:\d{1,2}-\d{2}\.\d{2}[NS]\s+\d{2,3}-\d{2}\.\d{2}[EW][,.\s]*)+)'
+    area_with_time_pattern = (r'[A-Z]\.\s+(\d{4}Z\s+TO\s+\d{4}Z)\s+' + _AREA_PREPOSITION
+                              + r'\s+AREAS?\s+BOUND\s+BY\s+((?:\d{1,2}-\d{2}\.\d{2}[NS]\s+\d{2,3}-\d{2}\.\d{2}[EW][,.\s]*)+)')
     area_time_matches = re.findall(area_with_time_pattern, msg_text, re.IGNORECASE | re.DOTALL)
     
     if area_time_matches:
@@ -471,7 +473,8 @@ def extract_areas_with_time(msg_text, base_year):
             return areas
     
     # 尝试旧格式：时间信息在"IN AREA"之前
-    old_format_pattern = r'[A-Z]\.\s+(.+?IN\s+AREAS?\s+BOUND\s+BY\s+)((?:\d{1,2}-\d{2}\.\d{2}[NS]\s+\d{2,3}-\d{2}\.\d{2}[EW][,.\s]*)+)'
+    old_format_pattern = (r'[A-Z]\.\s+(.+?' + _AREA_PREPOSITION
+                          + r'\s+AREAS?\s+BOUND\s+BY\s+)((?:\d{1,2}-\d{2}\.\d{2}[NS]\s+\d{2,3}-\d{2}\.\d{2}[EW][,.\s]*)+)')
     old_format_matches = re.findall(old_format_pattern, msg_text, re.IGNORECASE | re.DOTALL)
     
     if old_format_matches:
@@ -614,8 +617,8 @@ def _read_cached_areas(cache_data, cache_time):
     if cache_data.get("geometry_version") == CACHE_GEOMETRY_VERSION:
         return data
 
-    # Unversioned caches can contain a merged polygon. V2 may have the right
-    # polygons but swapped times. Rebuild a named notice once from its own text.
+    # Unversioned caches can contain a merged polygon. V2 and v3 may store
+    # the wrong times. Rebuild a named notice once from its own text.
     columns = ("CODE", "COORDINATES", "TIME", "TRANSID", "RAWMESSAGE", "SOURCE")
     result = {key: [] for key in columns}
     rebuilt = set()

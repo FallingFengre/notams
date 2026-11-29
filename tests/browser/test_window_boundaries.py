@@ -136,6 +136,32 @@ def check_manual_partition_inputs(page):
     assert page.evaluate("manualNotams.length") == count + 1
 
 
+def check_manual_mixed_coordinates(page):
+    page.locator("#tabBtnManual").click()
+    warning = page.locator("#warningInput")
+    draw = page.locator("#btnDrawManual")
+    triangle = "N010000E0010000-N010000E0020000-N020000E0020000"
+    expected = [[1, 1], [1, 2], [2, 2], [2, 1]]
+    for fourth in ("N020000E0010000", "N02 00 00 E001 00 00", "02 00 00N 001 00 00E", "02-00.00N/001-00.00E"):
+        raw = f"E) AREA A: {triangle}-{fourth}"
+        warning.fill(raw)
+        draw.click()
+        page.wait_for_function("raw => manualNotams[0]?.RAWMESSAGE === raw", arg=raw)
+        assert page.evaluate("manualNotams[0].GEOMETRY.points") == expected
+    count = page.evaluate("manualNotams.length")
+    for fourth in ("N02 61 00 E001 00 00", "N02 ?? 00 E001 00 00"):
+        warning.fill(f"E) AREA A: {triangle}-{fourth}")
+        draw.click()
+        error = page.locator(".toast-error").filter(has_text="无效坐标").last
+        error.wait_for(state="visible")
+        assert page.evaluate("manualNotams.length") == count
+        error.evaluate("e => e.remove()")
+    warning.fill(f"E) AREA A: {triangle}. AREA B: N02 00 00 E001 00 00")
+    draw.click()
+    page.locator(".toast-error").filter(has_text="区域几何不完整").last.wait_for(state="visible")
+    assert page.evaluate("manualNotams.length") == count
+
+
 @pytest.mark.parametrize("offline", [False, True])
 def test_manual_partition_inputs(cached_map, offline):
     with pw.sync_playwright() as playwright:
@@ -146,6 +172,7 @@ def test_manual_partition_inputs(cached_map, offline):
             page.route("**/api/parse_manual", lambda r: r.abort())
         page.goto(cached_map)
         check_manual_partition_inputs(page)
+        check_manual_mixed_coordinates(page)
         browser.close()
 
 

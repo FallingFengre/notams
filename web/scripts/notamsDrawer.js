@@ -117,7 +117,7 @@ function manualCoordinateDegrees(token, width) {
     const seconds = hasSeconds ? Number(remainder.slice(2)) : 0;
     const result = degree + minutes / 60 + seconds / 3600;
     if (minutes >= 60 || seconds >= 60 || result > (width === 2 ? 90 : 180)) {
-        throw new Error('区域边界中有无效坐标');
+        throw new Error(manualBoundaryRules.coordinateError);
     }
     return result;
 }
@@ -130,7 +130,7 @@ function manualArcPoints(center, radius, from, to, direction) {
         AeroGeo.destinationPoint(...center, radius, from + sign * sweep * i / steps));
 }
 
-function parseManualCurve(section) {
+function parseManualBoundarySection(section) {
     const rules = manualBoundaryRules;
     const points = [];
     const masked = section.toUpperCase().replace(/@/g, ' ').replace(
@@ -139,15 +139,16 @@ function parseManualCurve(section) {
                 manualCoordinateDegrees(lon || lon2, 3) * ((ew || ew2) === 'W' ? -1 : 1)]);
             return '@' + (points.length - 1) + '@';
         });
+    if (new RegExp(rules.coordinateFragment).test(masked)) throw new Error(rules.coordinateError);
     const pointsIn = text => Array.from(text.matchAll(/@(\d+)@/g), m => points[Number(m[1])]);
     const coords = vertices => vertices.map(p => formatPointStandardToken(...p)).join('-');
     function appendPolygons(fragment, geometries) {
         let vertices = [], last = 0;
         function finish() {
+            if (!vertices.length) return;
             const ring = AeroGeo.unwrapAndRepairLatLngs(vertices);
-            if (new Set(ring.map(p => p.join(','))).size >= 3) {
-                geometries.push({ type: 'polygon', points: ring, coordinates: coords(ring) });
-            }
+            if (new Set(ring.map(p => p.join(','))).size < 3) throw new Error(rules.polygonError);
+            geometries.push({ type: 'polygon', points: ring, coordinates: coords(ring) });
             vertices = [];
         }
         for (const token of fragment.matchAll(/@(\d+)@/g)) {
@@ -196,7 +197,7 @@ function parseManualCurve(section) {
     }
     const matches = rules.circles.flatMap(pattern => Array.from(masked.matchAll(new RegExp(pattern, 'g'))))
         .sort((a, b) => a.index - b.index);
-    if (!matches.length) throw new Error(rules.curveError);
+    if (!matches.length && new RegExp(rules.circle).test(masked)) throw new Error(rules.curveError);
     const geometries = [];
     let end = 0;
     for (const match of matches) {
@@ -208,67 +209,6 @@ function parseManualCurve(section) {
         end = match.index + match[0].length;
     }
     appendPolygons(masked.slice(end), geometries);
-    return geometries;
-}
-
-function parseManualBoundarySection(section) {
-    if (new RegExp(manualBoundaryRules.curved, 'i').test(section) || new RegExp(manualBoundaryRules.circle, 'i').test(section)) {
-        return parseManualCurve(section);
-    }
-
-    // Reject the entire invalid boundary even when the legacy scanner would skip
-    // a spaced coordinate and could still build a triangle from other vertices.
-    for (const m of section.toUpperCase().matchAll(new RegExp(manualBoundaryRules.coordinate, 'g'))) {
-        manualCoordinateDegrees(m[2] || m[5], 2);
-        manualCoordinateDegrees(m[4] || m[7], 3);
-    }
-    const groups = [];
-    const ddmRe = /(\d{1,2})-(\d{1,2})\.(\d{1,3})\s*([NS])[\s/,;、\-]*(\d{1,3})-(\d{1,2})\.(\d{1,3})\s*([EW])/gi;
-    const ddmMatches = [...section.matchAll(ddmRe)];
-    if (ddmMatches.length >= 3) {
-        let cur = [];
-        let lastEnd = null;
-        for (const m of ddmMatches) {
-            if (lastEnd !== null && m.index - lastEnd > 45) {
-                if (cur.length >= 3) groups.push(cur);
-                cur = [];
-            }
-            lastEnd = m.index + m[0].length;
-            const lat = manualCoordinateDegrees(`${m[1]}-${m[2]}.${m[3]}`, 2) * (m[4].toUpperCase() === 'N' ? 1 : -1);
-            const lng = manualCoordinateDegrees(`${m[5]}-${m[6]}.${m[7]}`, 3) * (m[8].toUpperCase() === 'E' ? 1 : -1);
-            cur.push([lat, lng]);
-        }
-        if (cur.length >= 3) groups.push(cur);
-    }
-
-    if (groups.length === 0) {
-        const tokenRe = /([NS])\s*(\d{4,6}(?:\.\d+)?)\s*([EW])\s*(\d{5,7}(?:\.\d+)?)|(\d{4,6}(?:\.\d+)?)\s*([NS])[\s\-]*(\d{5,7}(?:\.\d+)?)\s*([EW])/gi;
-        const matches = [...section.matchAll(tokenRe)];
-        let cur = [];
-        let prevEnd = null;
-        for (const m of matches) {
-            if (prevEnd !== null && m.index - prevEnd > 28) {
-                if (cur.length >= 3) groups.push(cur);
-                cur = [];
-            }
-            prevEnd = m.index + m[0].length;
-            const lat = manualCoordinateDegrees(m[2] || m[5], 2) * ((m[1] || m[6]).toUpperCase() === 'S' ? -1 : 1);
-            const lng = manualCoordinateDegrees(m[4] || m[7], 3) * ((m[3] || m[8]).toUpperCase() === 'W' ? -1 : 1);
-            cur.push([lat, lng]);
-        }
-        if (cur.length >= 3) groups.push(cur);
-    }
-
-    const geometries = [];
-    for (const grp of groups) {
-        const latlngs = AeroGeo.unwrapAndRepairLatLngs(grp);
-        if (latlngs.length < 3) continue;
-        geometries.push({
-            type: 'polygon',
-            points: latlngs,
-            coordinates: latlngs.map(p => formatPointStandardToken(p[0], p[1])).join('-'),
-        });
-    }
     return geometries;
 }
 
