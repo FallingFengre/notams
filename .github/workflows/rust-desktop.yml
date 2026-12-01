@@ -1,0 +1,96 @@
+name: Rust core service & desktop builds
+
+on:
+  push:
+    branches: [dev, xin700/rust-service-rewrite]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity-and-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Run Rust headless unit & golden parity tests
+        working-directory: rust
+        run: |
+          cargo test --no-default-features
+          cargo build --release --no-default-features
+      - name: Install Python test deps & Playwright Chromium
+        run: |
+          python -m pip install -r requirements.txt pytest==9.2.0 playwright==1.65.2
+          python -m playwright install --with-deps chromium
+      - name: Run Python offline + browser regressions + Rust Playwright E2E
+        run: python -m pytest -q
+
+  rust-desktop:
+    needs: parity-and-e2e
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: Windows-x64
+            artifact: dist/NOTAMS-Rust-Windows-x64-setup.exe
+          - runner: macos-15
+            platform: macOS-arm64
+            artifact: dist/NOTAMS-Rust-macOS-arm64.dmg
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build and verify Windows Rust setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $compiler = Join-Path $env:RUNNER_TEMP 'inno'
+          ./scripts/install_inno.ps1 $compiler
+          $env:NOTAMS_ISCC = Join-Path $compiler 'ISCC.exe'
+          python scripts/build_rust_desktop.py --installer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dest = Join-Path $env:RUNNER_TEMP 'Installed NOTAMS Rust'
+          $setup = Start-Process dist/NOTAMS-Rust-Windows-x64-setup.exe -ArgumentList "/VERYSILENT /NORESTART /NOICONS /DIR=""$dest""" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed ($($setup.ExitCode))" }
+          python scripts/smoke_desktop.py "$dest/notamChecker.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $uninstall = Start-Process "$dest/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -or (Test-Path "$dest/notamChecker.exe")) { throw 'Uninstall failed' }
+      - name: Build and verify macOS Rust DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 scripts/build_rust_desktop.py
+          dmg=dist/NOTAMS-Rust-macOS-arm64.dmg
+          hdiutil verify "$dmg"
+          volume=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$volume" "$dmg"
+          trap 'hdiutil detach "$volume"' EXIT
+          app="$volume/NOTAMS.app"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/notams" -verify_arch arm64
+          python3 scripts/smoke_desktop.py "$app/Contents/MacOS/notams"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NOTAMS-Rust-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          compression-level: 0
