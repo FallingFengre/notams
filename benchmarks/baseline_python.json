@@ -1,0 +1,90 @@
+{
+  "label": "python-source",
+  "command": [
+    "/opt/anaconda3/bin/python3",
+    "/Users/xin/orca/workspaces/notams/rust-service-rewrite/main.py"
+  ],
+  "measured_at_utc": "2026-12-01T08:05:50Z",
+  "git_sha": "5c32caed08f4a7f8439097383f2f53498f76c28a",
+  "environment": {
+    "os": "macOS-26.2-arm64-arm-64bit",
+    "arch": "arm64",
+    "cpu": "Apple M2 Pro",
+    "python_version": "3.11.7"
+  },
+  "cold_start_runtime_status_ms": {
+    "n": 10,
+    "min_ms": 533.674,
+    "p50_ms": 610.6192,
+    "p95_ms": 657.6919,
+    "p99_ms": 664.8762,
+    "max_ms": 666.6723,
+    "mean_ms": 599.3206
+  },
+  "cold_start_index_ms": {
+    "n": 10,
+    "min_ms": 537.9192,
+    "p50_ms": 614.6635,
+    "p95_ms": 664.0197,
+    "p99_ms": 669.4921,
+    "max_ms": 670.8603,
+    "mean_ms": 604.6104
+  },
+  "idle_rss_mb": {
+    "n": 10,
+    "median_mb": 153.66,
+    "max_mb": 154.58,
+    "samples_kb": [
+      152384,
+      157808,
+      158288,
+      157968,
+      155952,
+      152624,
+      158048,
+      156896,
+      157968,
+      153936
+    ]
+  },
+  "post_api_rss_mb": 103.86,
+  "http_parse_areas_ms": {
+    "n": 180,
+    "min_ms": 2.1449,
+    "p50_ms": 6.7499,
+    "p95_ms": 10.0144,
+    "p99_ms": 13.1813,
+    "max_ms": 30.1473,
+    "mean_ms": 7.0634
+  },
+  "http_parse_manual_ms": {
+    "n": 180,
+    "min_ms": 3.3467,
+    "p50_ms": 7.6771,
+    "p95_ms": 11.1072,
+    "p99_ms": 20.537,
+    "max_ms": 31.0255,
+    "mean_ms": 8.0073
+  },
+  "api_errors": 0,
+  "inproc_python": {
+    "inproc_parse_areas_ms": {
+      "n": 180,
+      "min_ms": 0.0459,
+      "p50_ms": 0.0882,
+      "p95_ms": 0.1717,
+      "p99_ms": 0.1846,
+      "max_ms": 0.3985,
+      "mean_ms": 0.1066
+    },
+    "inproc_parse_manual_ms": {
+      "n": 180,
+      "min_ms": 0.1666,
+      "p50_ms": 0.2208,
+      "p95_ms": 0.4543,
+      "p99_ms": 0.4999,
+      "max_ms": 1.6318,
+      "mean_ms": 0.2716
+    }
+  }
+}

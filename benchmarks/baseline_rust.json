@@ -1,0 +1,69 @@
+{
+  "label": "rust-macos-arm64-app",
+  "command": [
+    "/Users/xin/orca/workspaces/notams/rust-service-rewrite/dist/NOTAMS-Rust.app/Contents/MacOS/notams"
+  ],
+  "measured_at_utc": "2026-12-01T08:31:56Z",
+  "git_sha": "08b762e6159618c107b03469bd16c2484985aafb",
+  "environment": {
+    "os": "macOS-26.2-arm64-arm-64bit",
+    "arch": "arm64",
+    "cpu": "Apple M2 Pro",
+    "python_version": "3.11.7"
+  },
+  "cold_start_runtime_status_ms": {
+    "n": 10,
+    "min_ms": 21.5915,
+    "p50_ms": 27.155,
+    "p95_ms": 401.1208,
+    "p99_ms": 643.9276,
+    "max_ms": 704.6292,
+    "mean_ms": 93.8251
+  },
+  "cold_start_index_ms": {
+    "n": 10,
+    "min_ms": 22.8489,
+    "p50_ms": 33.0584,
+    "p95_ms": 407.6709,
+    "p99_ms": 649.5649,
+    "max_ms": 710.0384,
+    "mean_ms": 98.8339
+  },
+  "idle_rss_mb": {
+    "n": 10,
+    "median_mb": 11.06,
+    "max_mb": 11.12,
+    "samples_kb": [
+      11328,
+      11344,
+      11392,
+      11360,
+      11232,
+      11216,
+      11328,
+      11280,
+      11344,
+      11232
+    ]
+  },
+  "post_api_rss_mb": 36.12,
+  "http_parse_areas_ms": {
+    "n": 180,
+    "min_ms": 0.3172,
+    "p50_ms": 6.4162,
+    "p95_ms": 9.6562,
+    "p99_ms": 10.9783,
+    "max_ms": 12.3567,
+    "mean_ms": 6.4885
+  },
+  "http_parse_manual_ms": {
+    "n": 180,
+    "min_ms": 0.3336,
+    "p50_ms": 6.5688,
+    "p95_ms": 9.6471,
+    "p99_ms": 11.5287,
+    "max_ms": 12.9801,
+    "mean_ms": 6.5644
+  },
+  "api_errors": 0
+}
