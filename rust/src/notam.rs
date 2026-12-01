@@ -1,7 +1,7 @@
 //! Exact port of `service/notam.py` (`NotamParser`, `str_to_point`, `point_to_str`).
 
 use chrono::NaiveDateTime;
-use fancy_regex::Regex;
+use regex::Regex;
 use std::sync::OnceLock;
 
 struct NotamPatterns {
@@ -116,14 +116,14 @@ pub fn point_to_str(point: (f64, f64)) -> String {
 pub fn str_to_point(coord: &str) -> (f64, f64) {
     let p = patterns();
     let compact: String = coord.chars().filter(|c| !c.is_whitespace()).collect();
-    let (lat_str, ns, lon_str, ew) = if let Ok(Some(c)) = p.area_coords_1.captures(&compact) {
+    let (lat_str, ns, lon_str, ew) = if let Some(c) = p.area_coords_1.captures(&compact) {
         (
             c.get(1).unwrap().as_str().trim(),
             c.get(2).unwrap().as_str().trim(),
             c.get(3).unwrap().as_str().trim(),
             c.get(4).unwrap().as_str().trim(),
         )
-    } else if let Ok(Some(c)) = p.area_coords_2.captures(&compact) {
+    } else if let Some(c) = p.area_coords_2.captures(&compact) {
         (
             c.get(2).unwrap().as_str().trim(),
             c.get(1).unwrap().as_str().trim(),
@@ -134,7 +134,7 @@ pub fn str_to_point(coord: &str) -> (f64, f64) {
         return (f64::NAN, f64::NAN);
     };
 
-    let Some(lat_cap) = p.lat.captures(lat_str).ok().flatten() else {
+    let Some(lat_cap) = p.lat.captures(lat_str) else {
         return (f64::NAN, f64::NAN);
     };
     let lat_d = lat_cap
@@ -151,7 +151,7 @@ pub fn str_to_point(coord: &str) -> (f64, f64) {
         .unwrap_or(0.0);
     let lat = (lat_d + lat_m / 60.0 + lat_s / 3600.0) * if ns == "N" { 1.0 } else { -1.0 };
 
-    let Some(lon_cap) = p.lon.captures(lon_str).ok().flatten() else {
+    let Some(lon_cap) = p.lon.captures(lon_str) else {
         return (f64::NAN, f64::NAN);
     };
     let lon_d = lon_cap
@@ -254,19 +254,30 @@ impl NotamParser {
 
     fn split(&mut self) {
         let mut parts: Vec<Option<String>> = Vec::new();
-        let mut tail = self.raw.clone();
-        for ch in ['Q', 'A', 'B', 'C', 'D', 'E', 'F', 'G'] {
-            let re = Regex::new(&format!(r"(?s)(?<=\s)(?={ch}\))")).unwrap();
-            if let Ok(Some(m)) = re.find(&tail) {
-                let head = tail[..m.start()].to_string();
-                let next_tail = tail[m.start()..].to_string();
-                parts.push(Some(head));
-                tail = next_tail;
+        let mut tail = self.raw.as_str();
+        for ch in [b'Q', b'A', b'B', b'C', b'D', b'E', b'F', b'G'] {
+            let needle = [ch, b')'];
+            let bytes = tail.as_bytes();
+            let mut split_at = None;
+            for i in 1..bytes.len().saturating_sub(1) {
+                if bytes[i] == needle[0] && bytes[i + 1] == needle[1] {
+                    // Check preceding char is Unicode whitespace
+                    if let Some(prev_ch) = tail[..i].chars().next_back() {
+                        if prev_ch.is_whitespace() {
+                            split_at = Some(i);
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(pos) = split_at {
+                parts.push(Some(tail[..pos].to_string()));
+                tail = &tail[pos..];
             } else {
                 parts.push(None);
             }
         }
-        parts.push(Some(tail));
+        parts.push(Some(tail.to_string()));
         let clean: Vec<String> = parts
             .into_iter()
             .flatten()
@@ -309,7 +320,7 @@ impl NotamParser {
     fn parse_item_q(&mut self) {
         let Some(ref q) = self.item_q else { return };
         let p = patterns();
-        let Ok(Some(cap)) = p.item_q.captures(q) else {
+        let Some(cap) = p.item_q.captures(q) else {
             return;
         };
         let g1 = cap.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -342,7 +353,7 @@ impl NotamParser {
         }
         if let Some(coord_m) = cap.get(8) {
             let coord = coord_m.as_str().trim();
-            if let Ok(Some(cc)) = p.item_q_coord.captures(coord) {
+            if let Some(cc) = p.item_q_coord.captures(coord) {
                 let lat_s = cc.get(1).unwrap().as_str();
                 let ns = cc.get(2).unwrap().as_str();
                 let lon_s = cc.get(3).unwrap().as_str();
@@ -456,22 +467,22 @@ impl NotamParser {
         if self.end_is_perm {
             self.is_useless_notam = true;
         }
-        if !p.aerospace_subject_allow.is_match(subj).unwrap_or(false) {
+        if !p.aerospace_subject_allow.is_match(subj) {
             return;
         }
         if subj == "RM" || subj == "RO" {
             return;
         }
-        if p.aerospace_a_disallow.is_match(subj).unwrap_or(false) {
+        if p.aerospace_a_disallow.is_match(subj) {
             return;
         }
-        if p.aerospace_w_disallow.is_match(subj).unwrap_or(false) {
+        if p.aerospace_w_disallow.is_match(subj) {
             return;
         }
-        if p.aerospace_exclude_words.is_match(e).unwrap_or(false) {
+        if p.aerospace_exclude_words.is_match(e) {
             return;
         }
-        if !p.single_coord.is_match(e).unwrap_or(false) {
+        if !p.single_coord.is_match(e) {
             return;
         }
         self.is_probably_aerospace_notam = true;
@@ -490,9 +501,9 @@ impl NotamParser {
             return;
         }
         let Some(ref e) = self.item_e else { return };
-        for area_m in p.area.find_iter(e).flatten() {
+        for area_m in p.area.find_iter(e) {
             let mut coords: Vec<(f64, f64)> = Vec::new();
-            for cm in p.single_coord.find_iter(area_m.as_str()).flatten() {
+            for cm in p.single_coord.find_iter(area_m.as_str()) {
                 let s = cm.as_str().replace('\n', "");
                 let (lon, lat) = str_to_point(&s);
                 if !lon.is_nan() && !lat.is_nan() {

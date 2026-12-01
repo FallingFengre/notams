@@ -50,38 +50,64 @@ fn coordinate_pair_pattern(manual: bool) -> String {
     }
 }
 
-struct CompiledPatterns {
-    manual_coord_str: String,
-    notice_or_route_id_str: &'static str,
-    coord_run_str: &'static str,
-    vertex_remainder_str: &'static str,
-    orphan_number_str: &'static str,
-    area_label_str: &'static str,
-    curved_boundary_str: &'static str,
-    circle_boundary_str: &'static str,
-    sector_str: String,
-    arc_str: String,
-    circle_strs: Vec<String>,
+const NOTICE_OR_ROUTE_ID_PAT: &str = concat!(
+    r"\b(?:[A-Z]\d{4}|(?:HYDROLANT|HYDROPAC|HYDROARC|NAVAREA\s+[IVX]+)\s+\d+)/\d{2}\b",
+    r"|\b(?:RTE|ROUTE|AIRWAY)S?\s+[A-Z]{1,3}\d{1,3}[A-Z]?\b"
+);
+const COORD_RUN_PAT: &str = concat!(
+    r#"(?:@\d+@|(?<![A-Z])(?:[NSEW]|X+)(?![A-Z])|\b(?:TO|AND)\b|[\d\s,;:/、°'′"″度分秒?_*–—-]"#,
+    r"|(?<=[\d?_X])\.(?=[\d?_X]))+"
+);
+const VERTEX_REMAINDER_PAT: &str = r"[?_*X]|^(?=[\s\S]*\d)[\s\S]*(?<![A-Z])[NSEW](?![A-Z])";
+const ORPHAN_NUMBER_PAT: &str =
+    r"@\d+@\s*(?:[–—、/-]|TO\b)\s*\d|\d{4,}\s*(?:[–—、/-]|\bTO)\s*@\d+@";
+const AREA_LABEL_PAT: &str = concat!(
+    r"\b(?:AREA|ZONE)\s+(?!IS\b)[A-Z0-9]+(?:\s*[:.)]|(?=\s+(?:IS\s+)?(?:BOUND(?:ED)?\s+BY|DEFINED\s+BY|WITHIN|WI)\b))",
+    r"|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]"
+);
+const CURVED_BOUNDARY_PAT: &str = r"\b(?:ARC|SECTOR)\b|PARTS? OF A CIRCLE";
+const CIRCLE_BOUNDARY_PAT: &str = r"\b(?:CIRCLE|RADIUS)\b|半径";
 
+fn sector_pattern() -> String {
+    format!(
+        r"(?:SECTOR|PARTS? OF A CIRCLE)[^@]*?{CENTRE_PAT}@(?P<center>\d+)@[^@]*?RADIUS\s*(?:OF\s*)?{RADIUS_PAT}\s+(?:FROM|FM)\s+(?P<start>\d+(?:\.\d+)?)\s*(?:DEG(?:REES?)?|°)?\s+TO\s+(?P<end>\d+(?:\.\d+)?)\s*(?:DEG(?:REES?)?|°)\s*{DIRECTION_PAT}"
+    )
+}
+
+fn arc_pattern() -> String {
+    format!(
+        r"{DIRECTION_PAT}\s+(?:(?:VIA|ON)\s+)?(?:A\s+)?{RADIUS_PAT}\s+ARC\s+{CENTRE_PAT}@(?P<center>\d+)@\s*[,;]?\s*TO\s+@(?P<end>\d+)@"
+    )
+}
+
+fn circle_patterns() -> Vec<String> {
+    vec![
+        format!(r"{CENTRE_PAT}@(?P<point>\d+)@[\s,]*(?:WITH\s+)?(?:A\s+)?RADIUS\s*(?:OF\s*)?{RADIUS_PAT}"),
+        format!(r"{RADIUS_PAT}\s+RADIUS\s+(?:OF\s+)?(?:{CENTRE_PAT})?@(?P<point>\d+)@"),
+        format!(r"@(?P<point>\d+)@\s*(?:为|作)中心[\s,]*{RADIUS_PAT}\s*(?:为|作)半径\s*(?:的)?圆"),
+    ]
+}
+
+struct CompiledPatterns {
     published_coord: Regex,
     manual_coord: Regex,
-    notice_or_route_id: Regex,
+    notice_or_route_id: regex::Regex,
     coord_run: Regex,
     vertex_remainder: Regex,
-    orphan_number: Regex,
-    point_marker: Regex,
+    orphan_number: regex::Regex,
+    point_marker: regex::Regex,
     area_label: Regex,
-    curved_boundary: Regex,
-    circle_boundary: Regex,
+    curved_boundary: regex::Regex,
+    circle_boundary: regex::Regex,
     sector: Regex,
     arc: Regex,
     circles: Vec<Regex>,
-    braces_or_percent: Regex,
+    braces_or_percent: regex::Regex,
     item_e_body: Regex,
-    item_q_marker: Regex,
-    arc_word: Regex,
-    sym_minute: Regex,
-    num_tokens: Regex,
+    item_q_marker: regex::Regex,
+    arc_word: regex::Regex,
+    sym_minute: regex::Regex,
+    num_tokens: regex::Regex,
 }
 
 fn patterns() -> &'static CompiledPatterns {
@@ -89,36 +115,9 @@ fn patterns() -> &'static CompiledPatterns {
     PATS.get_or_init(|| {
         let published_coord_str = coordinate_pair_pattern(false);
         let manual_coord_str = coordinate_pair_pattern(true);
-        let notice_or_route_id_str = concat!(
-            r"\b(?:[A-Z]\d{4}|(?:HYDROLANT|HYDROPAC|HYDROARC|NAVAREA\s+[IVX]+)\s+\d+)/\d{2}\b",
-            r"|\b(?:RTE|ROUTE|AIRWAY)S?\s+[A-Z]{1,3}\d{1,3}[A-Z]?\b"
-        );
-        let coord_run_str = concat!(
-            r#"(?:@\d+@|(?<![A-Z])(?:[NSEW]|X+)(?![A-Z])|\b(?:TO|AND)\b|[\d\s,;:/、°'′"″度分秒?_*–—-]"#,
-            r"|(?<=[\d?_X])\.(?=[\d?_X]))+"
-        );
-        let vertex_remainder_str = r"[?_*X]|^(?=[\s\S]*\d)[\s\S]*(?<![A-Z])[NSEW](?![A-Z])";
-        let orphan_number_str =
-            r"@\d+@\s*(?:[–—、/-]|TO\b)\s*\d|\d{4,}\s*(?:[–—、/-]|\bTO)\s*@\d+@";
-        let area_label_str = concat!(
-            r"\b(?:AREA|ZONE)\s+(?!IS\b)[A-Z0-9]+(?:\s*[:.)]|(?=\s+(?:IS\s+)?(?:BOUND(?:ED)?\s+BY|DEFINED\s+BY|WITHIN|WI)\b))",
-            r"|(?:区域|落区)\s*[一二三四五六七八九十\d]+\s*[:、.]"
-        );
-        let curved_boundary_str = r"\b(?:ARC|SECTOR)\b|PARTS? OF A CIRCLE";
-        let circle_boundary_str = r"\b(?:CIRCLE|RADIUS)\b|半径";
-
-        let sector_str = format!(
-            r"(?:SECTOR|PARTS? OF A CIRCLE)[^@]*?{CENTRE_PAT}@(?P<center>\d+)@[^@]*?RADIUS\s*(?:OF\s*)?{RADIUS_PAT}\s+(?:FROM|FM)\s+(?P<start>\d+(?:\.\d+)?)\s*(?:DEG(?:REES?)?|°)?\s+TO\s+(?P<end>\d+(?:\.\d+)?)\s*(?:DEG(?:REES?)?|°)\s*{DIRECTION_PAT}"
-        );
-        let arc_str = format!(
-            r"{DIRECTION_PAT}\s+(?:(?:VIA|ON)\s+)?(?:A\s+)?{RADIUS_PAT}\s+ARC\s+{CENTRE_PAT}@(?P<center>\d+)@\s*[,;]?\s*TO\s+@(?P<end>\d+)@"
-        );
-        let circle_strs = vec![
-            format!(r"{CENTRE_PAT}@(?P<point>\d+)@[\s,]*(?:WITH\s+)?(?:A\s+)?RADIUS\s*(?:OF\s*)?{RADIUS_PAT}"),
-            format!(r"{RADIUS_PAT}\s+RADIUS\s+(?:OF\s+)?(?:{CENTRE_PAT})?@(?P<point>\d+)@"),
-            format!(r"@(?P<point>\d+)@\s*(?:为|作)中心[\s,]*{RADIUS_PAT}\s*(?:为|作)半径\s*(?:的)?圆"),
-        ];
-
+        let sector_str = sector_pattern();
+        let arc_str = arc_pattern();
+        let circle_strs = circle_patterns();
         let circles = circle_strs
             .iter()
             .map(|s| Regex::new(s).expect("valid circle regex"))
@@ -127,35 +126,24 @@ fn patterns() -> &'static CompiledPatterns {
         CompiledPatterns {
             published_coord: Regex::new(&published_coord_str).unwrap(),
             manual_coord: Regex::new(&manual_coord_str).unwrap(),
-            notice_or_route_id: Regex::new(notice_or_route_id_str).unwrap(),
-            coord_run: Regex::new(coord_run_str).unwrap(),
-            vertex_remainder: Regex::new(vertex_remainder_str).unwrap(),
-            orphan_number: Regex::new(orphan_number_str).unwrap(),
-            point_marker: Regex::new(r"@(\d+)@").unwrap(),
-            area_label: Regex::new(area_label_str).unwrap(),
-            curved_boundary: Regex::new(curved_boundary_str).unwrap(),
-            circle_boundary: Regex::new(circle_boundary_str).unwrap(),
+            notice_or_route_id: regex::Regex::new(NOTICE_OR_ROUTE_ID_PAT).unwrap(),
+            coord_run: Regex::new(COORD_RUN_PAT).unwrap(),
+            vertex_remainder: Regex::new(VERTEX_REMAINDER_PAT).unwrap(),
+            orphan_number: regex::Regex::new(ORPHAN_NUMBER_PAT).unwrap(),
+            point_marker: regex::Regex::new(r"@(\d+)@").unwrap(),
+            area_label: Regex::new(AREA_LABEL_PAT).unwrap(),
+            curved_boundary: regex::Regex::new(CURVED_BOUNDARY_PAT).unwrap(),
+            circle_boundary: regex::Regex::new(CIRCLE_BOUNDARY_PAT).unwrap(),
             sector: Regex::new(&sector_str).unwrap(),
             arc: Regex::new(&arc_str).unwrap(),
             circles,
-            braces_or_percent: Regex::new(r"\{[^}]*\}|%[^%]*%|@").unwrap(),
+            braces_or_percent: regex::Regex::new(r"\{[^}]*\}|%[^%]*%|@").unwrap(),
             item_e_body: Regex::new(r"(?s)(?<![A-Z0-9])E\)\s*(.*?)(?=\s+[FG]\)|\s+CREATED:|\z)")
                 .unwrap(),
-            item_q_marker: Regex::new(r"\bQ\)").unwrap(),
-            arc_word: Regex::new(r"\bARC\b").unwrap(),
-            sym_minute: Regex::new(r"[′'分]").unwrap(),
-            num_tokens: Regex::new(r"\d+(?:\.\d+)?").unwrap(),
-            manual_coord_str,
-            notice_or_route_id_str,
-            coord_run_str,
-            vertex_remainder_str,
-            orphan_number_str,
-            area_label_str,
-            curved_boundary_str,
-            circle_boundary_str,
-            sector_str,
-            arc_str,
-            circle_strs,
+            item_q_marker: regex::Regex::new(r"\bQ\)").unwrap(),
+            arc_word: regex::Regex::new(r"\bARC\b").unwrap(),
+            sym_minute: regex::Regex::new(r"[′'分]").unwrap(),
+            num_tokens: regex::Regex::new(r"\d+(?:\.\d+)?").unwrap(),
         }
     })
 }
@@ -174,23 +162,23 @@ fn unit_to_meters(unit: &str) -> Option<f64> {
 }
 
 /// Exact JSON rules object injected into `index.html` for offline manual drawing.
+/// Does NOT trigger compilation of Rust regex engines, keeping startup instant.
 pub fn browser_boundary_rules() -> Value {
-    let p = patterns();
     let js = |s: &str| s.replace("(?P<", "(?<");
     json!({
-        "areaLabel": js(p.area_label_str),
-        "coordinate": js(&p.manual_coord_str),
-        "curved": js(p.curved_boundary_str),
-        "coordinateRun": js(p.coord_run_str),
-        "vertexRemainder": js(p.vertex_remainder_str),
-        "orphanNumber": js(p.orphan_number_str),
+        "areaLabel": js(AREA_LABEL_PAT),
+        "coordinate": js(&coordinate_pair_pattern(true)),
+        "curved": js(CURVED_BOUNDARY_PAT),
+        "coordinateRun": js(COORD_RUN_PAT),
+        "vertexRemainder": js(VERTEX_REMAINDER_PAT),
+        "orphanNumber": js(ORPHAN_NUMBER_PAT),
         "coordinateError": INVALID_COORDINATE_ERR,
-        "noticeOrRouteId": js(p.notice_or_route_id_str),
+        "noticeOrRouteId": js(NOTICE_OR_ROUTE_ID_PAT),
         "polygonError": INCOMPLETE_POLYGON_ERR,
-        "sector": js(&p.sector_str),
-        "arc": js(&p.arc_str),
-        "circle": js(p.circle_boundary_str),
-        "circles": p.circle_strs.iter().map(|s| js(s)).collect::<Vec<_>>(),
+        "sector": js(&sector_pattern()),
+        "arc": js(&arc_pattern()),
+        "circle": js(CIRCLE_BOUNDARY_PAT),
+        "circles": circle_patterns().iter().map(|s| js(s)).collect::<Vec<_>>(),
         "units": {
             "NM": 1852,
             "KM": 1000,
@@ -269,14 +257,12 @@ impl AreaGeometry {
 fn degrees(raw_token: &str, width: usize) -> Result<f64, &'static str> {
     let token: String = raw_token.split_whitespace().collect();
     let p = patterns();
-    let (deg_val, min_val, sec_val): (i64, f64, f64) =
-        if p.sym_minute.is_match(&token).unwrap_or(false) {
-            let nums: Vec<f64> = p
-                .num_tokens
-                .find_iter(&token)
-                .filter_map(|m| m.ok())
-                .filter_map(|m| m.as_str().parse::<f64>().ok())
-                .collect();
+    let (deg_val, min_val, sec_val): (i64, f64, f64) = if p.sym_minute.is_match(&token) {
+        let nums: Vec<f64> = p
+            .num_tokens
+            .find_iter(&token)
+            .filter_map(|m| m.as_str().parse::<f64>().ok())
+            .collect();
             if nums.len() < 2 {
                 return Err("Invalid coordinate");
             }
@@ -457,14 +443,12 @@ fn curved_area(section: &str, points: &[[f64; 2]]) -> Option<AreaGeometry> {
             let before: Vec<[f64; 2]> = p
                 .point_marker
                 .captures_iter(before_str)
-                .filter_map(|c| c.ok())
                 .filter_map(|c| c.get(1)?.as_str().parse::<usize>().ok())
                 .filter_map(|i| points.get(i).copied())
                 .collect();
             let after: Vec<[f64; 2]> = p
                 .point_marker
                 .captures_iter(after_str)
-                .filter_map(|c| c.ok())
                 .filter_map(|c| c.get(1)?.as_str().parse::<usize>().ok())
                 .filter_map(|i| points.get(i).copied())
                 .collect();
@@ -530,7 +514,7 @@ fn polygon_areas(
     let p = patterns();
     let mut groups: Vec<Vec<usize>> = vec![Vec::new()];
     let mut end = 0usize;
-    for cap in p.point_marker.captures_iter(text).flatten() {
+    for cap in p.point_marker.captures_iter(text) {
         let m = cap.get(0).unwrap();
         let gap: String = text[end..m.start()]
             .chars()
@@ -586,7 +570,7 @@ pub fn boundary_sections(raw_text: &str) -> Vec<String> {
 
     let target = if let Ok(Some(cap)) = p.item_e_body.captures(&cleaned) {
         cap.get(1).map(|m| m.as_str()).unwrap_or("")
-    } else if p.item_q_marker.is_match(&cleaned).unwrap_or(false) {
+    } else if p.item_q_marker.is_match(&cleaned) {
         return Vec::new();
     } else {
         cleaned.as_ref()
@@ -669,11 +653,11 @@ pub fn parse_areas(text: &str, strict: bool) -> Result<Vec<AreaGeometry>, String
             }
             continue;
         }
-        if strict {
+        if strict && section.contains('@') {
             for run in p.coord_run.find_iter(&section).flatten() {
                 let run_str = run.as_str();
-                if p.point_marker.is_match(run_str).unwrap_or(false) {
-                    let has_orphan = p.orphan_number.is_match(run_str).unwrap_or(false);
+                if p.point_marker.is_match(run_str) {
+                    let has_orphan = p.orphan_number.is_match(run_str);
                     let stripped = p.point_marker.replace_all(run_str, "");
                     let has_rem = p.vertex_remainder.is_match(&stripped).unwrap_or(false);
                     if has_orphan || has_rem {
@@ -682,7 +666,7 @@ pub fn parse_areas(text: &str, strict: bool) -> Result<Vec<AreaGeometry>, String
                 }
             }
         }
-        if p.curved_boundary.is_match(&section).unwrap_or(false) {
+        if p.curved_boundary.is_match(&section) {
             if let Some(ca) = curved_area(&section, &points) {
                 areas.push(ca);
             } else if strict {
@@ -699,30 +683,33 @@ pub fn parse_areas(text: &str, strict: bool) -> Result<Vec<AreaGeometry>, String
             radius: f64,
         }
         let mut circle_hits: Vec<CircleHit> = Vec::new();
-        for pat in &p.circles {
-            for cap in pat.captures_iter(&section).flatten() {
-                let full = cap.get(0).unwrap();
-                if let (Some(pt_m), Some(rad_m), Some(unit_m)) =
-                    (cap.name("point"), cap.name("radius"), cap.name("unit"))
-                {
-                    if let (Ok(pt_idx), Ok(r_val), Some(u_scale)) = (
-                        pt_m.as_str().parse::<usize>(),
-                        rad_m.as_str().parse::<f64>(),
-                        unit_to_meters(unit_m.as_str()),
-                    ) {
-                        circle_hits.push(CircleHit {
-                            start: full.start(),
-                            end: full.end(),
-                            point_idx: pt_idx,
-                            radius: r_val * u_scale,
-                        });
+        let has_circle_kw = p.circle_boundary.is_match(&section);
+        if has_circle_kw {
+            for pat in &p.circles {
+                for cap in pat.captures_iter(&section).flatten() {
+                    let full = cap.get(0).unwrap();
+                    if let (Some(pt_m), Some(rad_m), Some(unit_m)) =
+                        (cap.name("point"), cap.name("radius"), cap.name("unit"))
+                    {
+                        if let (Ok(pt_idx), Ok(r_val), Some(u_scale)) = (
+                            pt_m.as_str().parse::<usize>(),
+                            rad_m.as_str().parse::<f64>(),
+                            unit_to_meters(unit_m.as_str()),
+                        ) {
+                            circle_hits.push(CircleHit {
+                                start: full.start(),
+                                end: full.end(),
+                                point_idx: pt_idx,
+                                radius: r_val * u_scale,
+                            });
+                        }
                     }
                 }
             }
+            circle_hits.sort_by_key(|h| h.start);
         }
-        circle_hits.sort_by_key(|h| h.start);
 
-        if circle_hits.is_empty() && p.circle_boundary.is_match(&section).unwrap_or(false) {
+        if circle_hits.is_empty() && has_circle_kw {
             if strict {
                 return Err(UNSUPPORTED_CURVE_ERR.to_string());
             }

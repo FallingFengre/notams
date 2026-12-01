@@ -14,7 +14,7 @@ use crate::msa::parse_msa_time;
 use crate::msi::parse_time_segment;
 use crate::notam::{regex_area, regex_notam_id, regex_single_coord, str_to_point, NotamParser};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
-use fancy_regex::Regex;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -91,7 +91,7 @@ fn patterns() -> &'static AggPatterns {
 }
 
 fn parse_utc_stamp(stamp: &str) -> Option<f64> {
-    let cap = patterns().utc_stamp.captures(stamp.trim()).ok()??;
+    let cap = patterns().utc_stamp.captures(stamp.trim())?;
     let day: u32 = cap.get(1)?.as_str().parse().ok()?;
     let month = month_index(cap.get(2)?.as_str())?;
     let hh: u32 = cap.get(3)?.as_str().parse().ok()?;
@@ -276,7 +276,7 @@ pub fn extract_altitude(raw_messages: &[String]) -> Vec<String> {
     raw_messages
         .iter()
         .map(|msg| {
-            if let Ok(Some(cap)) = p.altitude.captures(msg) {
+            if let Some(cap) = p.altitude.captures(msg) {
                 if let Some(m) = cap.get(1) {
                     let parts: Vec<&str> = m.as_str().split('/').collect();
                     if parts.len() == 2 {
@@ -294,7 +294,7 @@ pub fn extract_altitude(raw_messages: &[String]) -> Vec<String> {
                     }
                 }
             }
-            if p.sfc_unl.is_match(msg).unwrap_or(false) {
+            if p.sfc_unl.is_match(msg) {
                 "0 ~ INF 米".to_string()
             } else {
                 "0".to_string()
@@ -364,7 +364,7 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
     let p = patterns();
 
     // 1. MSA / MSI DDM format
-    let ddm_hits: Vec<_> = p.ddm_fallback.captures_iter(cleaned).flatten().collect();
+    let ddm_hits: Vec<_> = p.ddm_fallback.captures_iter(cleaned).collect();
     if ddm_hits.len() >= 3 {
         let mut groups: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut current: Vec<(f64, f64)> = Vec::new();
@@ -406,7 +406,7 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
             groups.push(current);
         }
         if !groups.is_empty() {
-            let src = if p.hanzi_or_msa.is_match(cleaned).unwrap_or(false) {
+            let src = if p.hanzi_or_msa.is_match(cleaned) {
                 "MSA_NAV"
             } else {
                 "MSI_NAV"
@@ -416,11 +416,7 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
     }
 
     // 2. DMS symbol format
-    let dms_hits: Vec<_> = p
-        .dms_sym_fallback
-        .captures_iter(cleaned)
-        .flatten()
-        .collect();
+    let dms_hits: Vec<_> = p.dms_sym_fallback.captures_iter(cleaned).collect();
     if dms_hits.len() >= 3 {
         let mut pts = Vec::new();
         for m in dms_hits {
@@ -458,9 +454,9 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
     // 3. ICAO / summary NOTAM sequences
     let upper = cleaned.to_uppercase();
     let mut icao_groups = Vec::new();
-    for area_m in regex_area().find_iter(&upper).flatten() {
+    for area_m in regex_area().find_iter(&upper) {
         let mut coords = Vec::new();
-        for cm in regex_single_coord().find_iter(area_m.as_str()).flatten() {
+        for cm in regex_single_coord().find_iter(area_m.as_str()) {
             let s = cm.as_str().replace('\n', "");
             let (lon, lat) = str_to_point(&s);
             if !lon.is_nan() && !lat.is_nan() {
@@ -472,7 +468,7 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
         }
     }
     if !icao_groups.is_empty() {
-        let has_notam = regex_notam_id().is_match(&upper).unwrap_or(false)
+        let has_notam = regex_notam_id().is_match(&upper)
             || upper.contains("TEMPORARY")
             || upper.contains("UNTIL");
         return (
@@ -490,7 +486,6 @@ fn extract_fallback_coord_groups(cleaned: &str) -> (Vec<Vec<(f64, f64)>>, &'stat
     let compact_tokens: Vec<&str> = p
         .compact_coord
         .find_iter(&compact)
-        .flatten()
         .map(|m| m.as_str())
         .collect();
     if compact_tokens.len() >= 3 {
@@ -564,9 +559,9 @@ pub fn parse_manual_notam(raw_text: &str) -> Result<ManualParseResponse, String>
     let mut schedule = String::new();
     let mut altitude = String::new();
 
-    if p.msa_hint.is_match(text).unwrap_or(false) {
+    if p.msa_hint.is_match(text) {
         source_type = "MSA_NAV";
-    } else if p.msi_hint.is_match(text).unwrap_or(false) {
+    } else if p.msi_hint.is_match(text) {
         source_type = "MSI_NAV";
     }
 
@@ -578,8 +573,6 @@ pub fn parse_manual_notam(raw_text: &str) -> Result<ManualParseResponse, String>
         let trimmed = nid.trim();
         let is_full_id = regex_notam_id()
             .find(trimmed)
-            .ok()
-            .flatten()
             .map(|m| m.start() == 0 && m.end() == trimmed.len())
             .unwrap_or(false);
         let is_nrc = matches!(
@@ -812,12 +805,12 @@ pub fn parse_manual_notam(raw_text: &str) -> Result<ManualParseResponse, String>
     // Fill missing metadata from raw text patterns
     let upper_text = text.to_uppercase();
     if base_code.is_empty() {
-        if let Ok(Some(m)) = regex_notam_id().find(&upper_text) {
+        if let Some(m) = regex_notam_id().find(&upper_text) {
             base_code = m.as_str().to_string();
-        } else if let Ok(Some(c)) = p.msa_code.captures(text) {
+        } else if let Some(c) = p.msa_code.captures(text) {
             base_code = c.get(1).unwrap().as_str().to_string();
             source_type = "MSA_NAV";
-        } else if let Ok(Some(c)) = p.msi_code.captures(text) {
+        } else if let Some(c) = p.msi_code.captures(text) {
             base_code = c.get(1).unwrap().as_str().to_uppercase();
             source_type = "MSI_NAV";
         } else {
@@ -826,15 +819,15 @@ pub fn parse_manual_notam(raw_text: &str) -> Result<ManualParseResponse, String>
     }
 
     if fir.is_empty() {
-        if let Ok(Some(c)) = p.q_fir.captures(&upper_text) {
+        if let Some(c) = p.q_fir.captures(&upper_text) {
             fir = c.get(1).unwrap().as_str().to_string();
-        } else if let Ok(Some(c)) = p.known_firs.captures(&upper_text) {
+        } else if let Some(c) = p.known_firs.captures(&upper_text) {
             fir = c.get(1).unwrap().as_str().to_string();
         }
     }
 
     if time_str.is_empty() {
-        if let Ok(Some(c)) = p.until_span.captures(&upper_text) {
+        if let Some(c) = p.until_span.captures(&upper_text) {
             time_str = c.get(1).unwrap().as_str().to_string();
         } else {
             let today = Local::now().format("%Y-%m-%d").to_string();

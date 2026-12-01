@@ -4,7 +4,7 @@
 
 用 Rust 重写当前 Python 核心服务，在保留现有正确行为和核心功能的前提下，使整个程序更轻、更快。优先保留现有 HTML/CSS/JavaScript UI，以可复现量测证明收益，再完成轻量桌面集成与发行。
 
-**本次仅完成工作区、分支和目标文档准备，尚未开始重写。** 未创建 Cargo 项目、增加测试/CI、安装依赖或修改运行代码；未 push 或创建 PR。xin 后续可从第 7 节开始开发。
+**当前进展（2026-12-01）：** 已完成阶段 0（接口冻结与 Python 基线量测）、阶段 1（`rust/` 核心服务、解析器、DAIP+MSA 采集与旧缓存重解析对齐并通过契约/E2E 对照）、阶段 2（`tao` + `wry` 系统 WebView 独立窗口、`scripts/build_rust_desktop.py` 与 Windows Inno Setup/CI 流水线）及阶段 3 的 macOS arm64 同条件复测。详细基准与验证结果见 **[RUST_REWRITE_BENCHMARK.md](RUST_REWRITE_BENCHMARK.md)**；Windows x64 WebView2 实机与安装卸载由 CI `windows-2025` runner 验证。
 
 | 项目 | 准备时记录（2026-12-01） |
 | --- | --- |
