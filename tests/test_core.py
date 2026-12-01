@@ -410,6 +410,28 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
         self.assertFalse(cap.isatty())
         self.assertTrue(any("Serving Flask app" in entry["message"] for entry in log_capture.get_logs()))
 
+    def test_ui_settings_theme_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_file = Path(tmp) / "ui_settings.json"
+            with patch("service.server.get_cache_path", return_value=settings_file):
+                r_default = self.client.get("/api/ui_settings")
+                self.assertEqual(r_default.status_code, 200)
+                self.assertEqual(r_default.get_json(), {"theme": "system"})
+
+                r_bad = self.client.post("/api/ui_settings", json={"theme": "neon"})
+                self.assertEqual(r_bad.status_code, 400)
+
+                r_save = self.client.post("/api/ui_settings", json={"theme": "light"})
+                self.assertEqual(r_save.status_code, 200)
+                self.assertEqual(r_save.get_json(), {"theme": "light"})
+                self.assertTrue(settings_file.exists())
+
+                r_get = self.client.get("/api/ui_settings")
+                self.assertEqual(r_get.get_json(), {"theme": "light"})
+
+                r_idx = self.client.get("/")
+                self.assertIn('"theme": "light"', r_idx.get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

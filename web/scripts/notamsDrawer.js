@@ -8,41 +8,6 @@ var manualVisibleState = {};
 var manualPolygons = [];
 var manualSeqCounter = 0;
 
-const MANUAL_PRESETS = {
-    single: [
-        'A2418/26 NOTAMN',
-        'Q) ZLHW/QWMLW/IV/BO /W /000/999/3915N09628E042',
-        'A) ZLHW B) 2611290400 C) 2611290630',
-        'E) A TEMPORARY DANGER AREA ESTABLISHED DUE TO AEROSPACE FLIGHT ACTIVITY',
-        'BOUNDED BY: N392852E0955438-N385637E0955854-N390118E0970056-N393335E0965708',
-        'VERTICAL LIMITS: SFC-UNL.',
-        'F) SFC G) UNL',
-    ].join('\n'),
-
-    multi: [
-        'B3628/26 NOTAMN',
-        'Q) RPHI/QWMLW/IV/BO /W /000/999/1855N12210E180',
-        'A) RPHI B) 2611290500 C) 2611290900',
-        'D) 0500-0900',
-        'E) SPECIAL OPS (AEROSPACE FLT ACT) WILL BE CONDUCTED.',
-        'EST FALL AREA 1 OF UNBURNED DEBRIS WI:',
-        '193600N 1183100E - 193300N 1193400E - 190600N 1193300E - 190900N 1183000E.',
-        'EST FALL AREA 2 OF UNBURNED DEBRIS WI:',
-        '191100N 1241800E - 190500N 1251500E - 183900N 1251200E - 184400N 1241600E.',
-        'F) SFC G) UNL',
-    ].join('\n'),
-
-    circle: [
-        'A0812/26 NOTAMN',
-        'Q) ZGZU/QWMLW/IV/BO /W /000/999/2108N11241E025',
-        'A) ZGZU B) 2611290600 C) 2611291000',
-        'E) CHINA ROCKET LAUNCH DANGER AREA WITHIN A CIRCLE',
-        'CENTERED AT N210800E1124100 WITH RADIUS OF 25NM.',
-        'VERTICAL LIMITS: SFC-UNL.',
-        'F) SFC G) UNL',
-    ].join('\n'),
-};
-
 function toggleManualDrawer() {
     switchInspectorTab('manual');
 }
@@ -118,8 +83,8 @@ function manualCoordinateDegrees(token, width) {
     const degree = Number(fields.length > 1 ? fields[0] : value.slice(0, width));
     const remainder = value.slice(width);
     const hasSeconds = fields.length === 1 && remainder.split('.')[0].length > 2;
-    const minutes = Number(fields.length > 1 ? fields[1] : hasSeconds ? remainder.slice(0, 2) : remainder);
-    const seconds = symbolic ? Number(fields[2] || 0) : hasSeconds ? Number(remainder.slice(2)) : 0;
+    const minutes = Number(fields.length > 1 ? (fields[1] || 0) : hasSeconds ? remainder.slice(0, 2) : remainder);
+    const seconds = fields.length > 2 ? Number(fields[2] || 0) : hasSeconds ? Number(remainder.slice(2)) : 0;
     const result = degree + minutes / 60 + seconds / 3600;
     if (minutes >= 60 || seconds >= 60 || result > (width === 2 ? 90 : 180)) {
         throw new Error(manualBoundaryRules.coordinateError);
@@ -138,7 +103,14 @@ function manualArcPoints(center, radius, from, to, direction) {
 function parseManualBoundarySection(section) {
     const rules = manualBoundaryRules;
     const points = [];
-    const boundary = section.toUpperCase().replace(/@/g, ' ').replace(new RegExp(rules.noticeOrRouteId, 'g'), '|');
+    const boundary = section
+        .toUpperCase()
+        .replace(/北纬/g, ' N')
+        .replace(/南纬/g, ' S')
+        .replace(/东经/g, ' E')
+        .replace(/西经/g, ' W')
+        .replace(/@/g, ' ')
+        .replace(new RegExp(rules.noticeOrRouteId, 'g'), '|');
     const masked = boundary.replace(
         new RegExp(rules.coordinate, 'g'), (_, ns, lat, ew, lon, lat2, ns2, lon2, ew2) => {
             points.push([manualCoordinateDegrees(lat || lat2, 2) * ((ns || ns2) === 'S' ? -1 : 1),
@@ -175,50 +147,177 @@ function parseManualBoundarySection(section) {
         if (!(radius > 0 && radius < Math.PI * EARTH_RADIUS_KM * 1000)) throw new Error(rules.curveError);
         return radius;
     };
-    if (new RegExp(rules.curved).test(masked)) {
-        const sector = masked.match(new RegExp(rules.sector));
-        if (sector && points.length === 1) {
-            const {center: id, start, end, direction} = sector.groups;
-            const center = points[id], radiusMeters = radiusOf(sector.groups);
-            const startBearing = Number(start), endBearing = Number(end);
-            if (startBearing > 360 || endBearing > 360 || startBearing % 360 === endBearing % 360) {
-                throw new Error(rules.curveError);
-            }
-            const ring = [center, ...manualArcPoints(center, radiusMeters, startBearing, endBearing, direction)];
-            return [{ type: 'sector', center, radiusMeters, startBearing, endBearing, direction,
-                points: ring, vertices: [center, ring[1], ring[ring.length - 1]], coordinates: coords(ring) }];
+    const overlaps = (s, e, list) => list.some(([os, oe]) => s < oe && e > os);
+    const buildCircle = (center, radiusMeters) => {
+        if (!(radiusMeters > 0 && radiusMeters < Math.PI * EARTH_RADIUS_KM * 1000)) return null;
+        const ring = Array.from({ length: 72 }, (_, i) => AeroGeo.destinationPoint(...center, radiusMeters, i * 5));
+        return { type: 'circle', center, radiusMeters, coordinates: coords(ring) };
+    };
+    const buildSector = (center, radiusMeters, startBearing, endBearing, direction, innerRadius = 0) => {
+        if (!(radiusMeters > 0 && radiusMeters < Math.PI * EARTH_RADIUS_KM * 1000 && innerRadius >= 0 && innerRadius < radiusMeters)) return null;
+        if (startBearing < 0 || startBearing > 360 || endBearing < 0 || endBearing > 360 || startBearing % 360 === endBearing % 360) return null;
+        const outerArc = manualArcPoints(center, radiusMeters, startBearing, endBearing, direction);
+        let ring, keyVertices;
+        if (innerRadius > 0) {
+            const innerArc = manualArcPoints(center, innerRadius, startBearing, endBearing, direction).reverse();
+            ring = [...outerArc, ...innerArc];
+            keyVertices = [outerArc[0], outerArc[outerArc.length - 1], innerArc[0], innerArc[innerArc.length - 1]];
+        } else {
+            ring = [center, ...outerArc];
+            keyVertices = [center, outerArc[0], outerArc[outerArc.length - 1]];
         }
-        const arc = masked.match(new RegExp(rules.arc));
-        if (arc && masked.match(/\bARC\b/g).length === 1) {
-            const {center: id, end: endId, direction} = arc.groups;
-            const center = points[id], end = points[endId], radiusMeters = radiusOf(arc.groups);
-            const before = pointsIn(masked.slice(0, arc.index)), after = pointsIn(masked.slice(arc.index + arc[0].length));
-            const start = before[before.length - 1];
-            if (start && (start[0] !== end[0] || start[1] !== end[1])) {
-                const from = AeroGeo.initialBearingDeg(...center, ...start);
-                const to = AeroGeo.initialBearingDeg(...center, ...end);
-                const curve = manualArcPoints(center, radiusMeters, from, to, direction);
-                const ring = [...before, ...curve.slice(1, -1), end, ...after];
-                if (new Set(ring.map(p => p.join(','))).size >= 3) {
-                    return [{ type: 'arcPath', center, radiusMeters, direction, points: ring,
-                        vertices: [...before, end, ...after], coordinates: coords(ring) }];
+        const geom = {
+            type: 'sector', center, radiusMeters, startBearing, endBearing, direction,
+            points: ring, vertices: keyVertices, coordinates: coords(ring),
+        };
+        if (innerRadius > 0) geom.innerRadiusMeters = innerRadius;
+        return geom;
+    };
+
+    const curvedSpans = [];
+    const occupied = [];
+
+    // 1. English sectors
+    for (const m of masked.matchAll(new RegExp(rules.sector, 'g'))) {
+        const s = m.index, e = s + m[0].length;
+        if (overlaps(s, e, occupied)) continue;
+        const g = buildSector(points[m.groups.center], radiusOf(m.groups), Number(m.groups.start), Number(m.groups.end), m.groups.direction);
+        if (g) { curvedSpans.push([s, e, g]); occupied.push([s, e]); }
+    }
+
+    // 2. English arcPath
+    const arc = masked.match(new RegExp(rules.arc));
+    if (arc && !curvedSpans.length && (masked.match(/\bARC\b/g) || []).length === 1) {
+        const { center: id, end: endId, direction } = arc.groups;
+        const center = points[id], end = points[endId], radiusMeters = radiusOf(arc.groups);
+        const before = pointsIn(masked.slice(0, arc.index)), after = pointsIn(masked.slice(arc.index + arc[0].length));
+        const start = before[before.length - 1];
+        if (start && (start[0] !== end[0] || start[1] !== end[1])) {
+            const from = AeroGeo.initialBearingDeg(...center, ...start);
+            const to = AeroGeo.initialBearingDeg(...center, ...end);
+            const curve = manualArcPoints(center, radiusMeters, from, to, direction);
+            const ring = [...before, ...curve.slice(1, -1), end, ...after];
+            if (new Set(ring.map(p => p.join(','))).size >= 3) {
+                return [{
+                    type: 'arcPath', center, radiusMeters, direction, points: ring,
+                    vertices: [...before, end, ...after], coordinates: coords(ring),
+                }];
+            }
+        }
+    }
+
+    // 3. English circles
+    for (const pattern of rules.circles.slice(0, 2)) {
+        for (const m of masked.matchAll(new RegExp(pattern, 'g'))) {
+            const s = m.index, e = s + m[0].length;
+            if (overlaps(s, e, occupied)) continue;
+            const g = buildCircle(points[m.groups.point], radiusOf(m.groups));
+            if (g) { curvedSpans.push([s, e, g]); occupied.push([s, e]); }
+        }
+    }
+
+    // 4. General Chinese circles & sectors (clause-order independent)
+    if (rules.zhCenter && rules.zhRadius) {
+        const tokens = [];
+        const tokenSpans = [];
+        const addTok = (pat, kind) => {
+            if (!pat) return;
+            for (const m of masked.matchAll(new RegExp(pat, 'g'))) {
+                const s = m.index, e = s + m[0].length;
+                if (overlaps(s, e, occupied) || overlaps(s, e, tokenSpans)) continue;
+                tokenSpans.push([s, e]);
+                tokens.push({ s, e, kind, m });
+            }
+        };
+        addTok(rules.zhCenter, 'center');
+        addTok(rules.zhRadiusRange, 'radius_range');
+        addTok(rules.zhRadius, 'radius');
+        addTok(rules.zhBearing, 'bearing');
+        if (masked.includes('扇形')) addTok(rules.zhBearingImplicit, 'bearing');
+        tokens.sort((a, b) => a.s - b.s);
+
+        const sentBreak = new RegExp(rules.zhSentenceBreak);
+        const shapeBreak = new RegExp(rules.zhShapeBreak);
+        const tailRe = new RegExp(rules.zhShapeTail);
+        const groups = [];
+        let cur = null;
+        for (const t of tokens) {
+            const attrKey = t.kind === 'radius_range' ? 'radius' : t.kind;
+            let startNew = !cur;
+            if (cur) {
+                const gap = masked.slice(cur.e, t.s);
+                const complete = cur.attrs.center && cur.attrs.radius;
+                if (cur.attrs[attrKey] || sentBreak.test(gap) || /@\d+@/.test(gap) || (complete && shapeBreak.test(gap)) || gap.trim().length > 36) {
+                    startNew = true;
                 }
             }
+            if (startNew) {
+                cur = { s: t.s, e: t.e, attrs: { [attrKey]: t } };
+                groups.push(cur);
+            } else {
+                cur.e = t.e;
+                cur.attrs[attrKey] = t;
+            }
         }
+        let lastCenter = null, lastEnd = 0;
+        for (const grp of groups) {
+            const tailM = masked.slice(grp.e).match(tailRe);
+            const tailKind = tailM?.groups?.kind || tailM?.groups?.kind2 || '';
+            const endPos = grp.e + (tailM?.[0]?.length || 0);
+            const spanText = masked.slice(grp.s, endPos);
+            let center = null;
+            if (grp.attrs.center) {
+                const cg = grp.attrs.center.m.groups;
+                center = points[Number(cg.pt1 ?? cg.pt2)];
+            } else if (lastCenter) {
+                const gapPrev = masked.slice(lastEnd, grp.s);
+                if (!sentBreak.test(gapPrev) && !/@\d+@/.test(gapPrev)) center = lastCenter;
+            }
+            if (!center || !grp.attrs.radius) continue;
+            let radius = 0, innerRadius = 0;
+            const rt = grp.attrs.radius;
+            if (rt.kind === 'radius_range') {
+                const rg = rt.m.groups;
+                const uOut = rg.uout, uIn = rg.uin || uOut;
+                innerRadius = Number(rg.rin) * rules.units[uIn];
+                radius = Number(rg.rout) * rules.units[uOut];
+            } else {
+                const rg = rt.m.groups;
+                radius = Number(rg.r1 ?? rg.r2) * rules.units[rg.u1 ?? rg.u2];
+            }
+            let geom = null;
+            if (grp.attrs.bearing) {
+                const bg = grp.attrs.bearing.m.groups;
+                const dirTok = bg.dir1 || bg.dir2 || bg.dir3 || '';
+                const direction = dirTok.includes('逆时针') ? 'COUNTERCLOCKWISE' : 'CLOCKWISE';
+                geom = buildSector(center, radius, Number(bg.start), Number(bg.end), direction, innerRadius);
+            } else if (tailKind !== '扇形' && !spanText.includes('扇形') && innerRadius === 0) {
+                geom = buildCircle(center, radius);
+            }
+            if (geom) {
+                curvedSpans.push([grp.s, endPos, geom]);
+                occupied.push([grp.s, endPos]);
+                lastCenter = center;
+                lastEnd = endPos;
+            }
+        }
+    }
+
+    curvedSpans.sort((a, b) => a[0] - b[0]);
+    let rem = '', cpos = 0;
+    for (const [s, e] of curvedSpans) { rem += ' ' + masked.slice(cpos, s); cpos = e; }
+    rem += ' ' + masked.slice(cpos);
+    if (new RegExp(rules.curved).test(rem) || (!curvedSpans.length && new RegExp(rules.circle).test(rem))) {
         throw new Error(rules.curveError);
     }
-    const matches = rules.circles.flatMap(pattern => Array.from(masked.matchAll(new RegExp(pattern, 'g'))))
-        .sort((a, b) => a.index - b.index);
-    if (!matches.length && new RegExp(rules.circle).test(masked)) throw new Error(rules.curveError);
+
     const geometries = [];
     let end = 0;
-    for (const match of matches) {
-        if (match.index < end) continue;
-        appendPolygons(masked.slice(end, match.index), geometries);
-        const center = points[match.groups.point], radiusMeters = radiusOf(match.groups);
-        const ring = Array.from({ length: 72 }, (_, i) => AeroGeo.destinationPoint(...center, radiusMeters, i * 5));
-        geometries.push({ type: 'circle', center, radiusMeters, coordinates: coords(ring) });
-        end = match.index + match[0].length;
+    for (const [s, e, geom] of curvedSpans) {
+        if (s < end) continue;
+        appendPolygons(masked.slice(end, s), geometries);
+        geometries.push(geom);
+        end = e;
     }
     appendPolygons(masked.slice(end), geometries);
     return geometries;
@@ -231,7 +330,7 @@ async function drawWarning(overrideText = null) {
 
     const text = (overrideText !== null ? overrideText : (inputEl?.value || '')).trim();
     if (!text) {
-        showNotification('请先粘贴航警报文或坐标串，或点击上方示例胶囊', 'warning');
+        showNotification('请先粘贴航警报文或坐标串', 'warning');
         return;
     }
 
@@ -381,8 +480,7 @@ function updateManualList() {
     if (manualNotams.length === 0) {
         container.innerHTML = `
             <div class="empty-state">
-                <div class="empty-state-title">暂无手动绘区</div>
-                <div class="empty-state-sub">点击上方示例胶囊体验多边形/圆形落区解析，支持跨 180° 日界线连续渲染</div>
+                <div class="empty-state-title">暂无手动绘制航警</div>
             </div>
         `;
         return;
@@ -390,7 +488,7 @@ function updateManualList() {
 
     let html = `
         <div class="filter-bar-row" style="margin-bottom:2px;">
-            <span class="field-hint mono-num">已绘制 ${manualNotams.length} 片自定义区域</span>
+            <span class="field-hint mono-num">已绘制 ${manualNotams.length} 条</span>
             <div class="batch-eye-group">
                 <button type="button" class="mini-action-btn" onclick="showAllManual()">全显</button>
                 <button type="button" class="mini-action-btn" onclick="hideAllManual()">全隐</button>
@@ -402,14 +500,8 @@ function updateManualList() {
     manualNotams.forEach(item => {
         const visible = manualVisibleState[item.id] !== false;
         const windows = AeroGeo.parseUtcWindows(item.TIME);
-        const timeSummary = windows[0] ? windows[0].bjtCompact : (item.TIME || '手动绘区 · 无时间窗');
-        const altShort = (item.ALTITUDE || '0 ~ INF m').replace('米', 'm');
-        const shapeTag = item.shapeBadge || `${item.vertexCount} 顶点`;
-        const envText = item.envelopeLabel || `${item.metrics.lengthKm}×${item.metrics.widthKm}km`;
-        const flags = [
-            item.antimeridianWrapped ? '跨180°日界线' : '',
-            item.repaired ? '自交已修复' : '',
-        ].filter(Boolean).join(' · ');
+        const timeSummary = formatZoneTimeLine(windows, item.TIME);
+        const firBadge = item.FIR ? `<span class="fir-tag mono-num">飞航情报区 ${escapeHtmlSafe(item.FIR)}</span>` : '';
 
         html += `
             <article class="cluster-card" data-manual-id="${item.id}" style="--cluster-color:${item.color}; ${visible ? '' : 'opacity:0.5;'}"
@@ -422,7 +514,7 @@ function updateManualList() {
                                 onchange="event.stopPropagation(); changeManualColor('${item.id}', this.value)" />
                         </label>
                         <span class="zone-code mono-num">${escapeHtmlSafe(item.CODE)}</span>
-                        ${item.FIR ? `<span class="fir-tag mono-num">${escapeHtmlSafe(item.FIR)}</span>` : ''}
+                        ${firBadge}
                     </div>
                     <div class="zone-actions">
                         <button type="button" class="row-icon-btn" title="复制原始报文" onclick="event.stopPropagation(); copyManualCoords('${item.id}')">
@@ -431,24 +523,13 @@ function updateManualList() {
                         <button type="button" class="row-icon-btn" title="${visible ? '隐藏' : '显示'}" onclick="event.stopPropagation(); toggleManualVisibility('${item.id}')">
                             ${renderZoneActionSvg('eye', visible)}
                         </button>
-                        <button type="button" class="row-icon-btn danger" title="移除该绘区" onclick="event.stopPropagation(); removeManual('${item.id}')">
+                        <button type="button" class="row-icon-btn danger" title="移除" onclick="event.stopPropagation(); removeManual('${item.id}')">
                             ${renderZoneActionSvg('trash')}
                         </button>
                     </div>
                 </div>
-                <div class="cluster-window-bar">
-                    <span class="cluster-time-text mono-num">${escapeHtmlSafe(timeSummary)}</span>
-                    <span class="alt-win-tag mono-num">${escapeHtmlSafe(shapeTag)}</span>
-                </div>
                 <div class="zone-row" onclick="locateToManualNotam('${item.id}', true)">
-                    <div class="zone-metrics-line mono-num">
-                        <span>${escapeHtmlSafe(altShort)}</span>
-                        <span class="metric-sep">·</span>
-                        <span>${AeroGeo.formatArea(item.metrics.areaKm2)}</span>
-                        <span class="metric-sep">·</span>
-                        <span>${escapeHtmlSafe(envText)}</span>
-                        ${flags ? `<span class="metric-sep">·</span><span style="color:#34d399;">${flags}</span>` : ''}
-                    </div>
+                    <div class="zone-metrics-line mono-num">${escapeHtmlSafe(timeSummary)}</div>
                 </div>
             </article>
         `;
@@ -489,9 +570,7 @@ function locateToManualNotam(id, openPopup = false) {
         updateManualList();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
-        window.GlobeView.diveTo2DBounds(item.polygon.getBounds(), getHudFitOptions(7), () => {
-            if (openPopup && map.hasLayer(item.polygon)) item.polygon.openPopup();
-        });
+        window.GlobeView.focusPolygon(item.polygon, openPopup);
         return;
     }
     map.flyToBounds(item.polygon.getBounds(), getHudFitOptions(7));
@@ -546,7 +625,7 @@ function removeManual(id) {
     delete manualVisibleState[id];
     updateManualList();
     if (typeof updateStatSummary === 'function') updateStatSummary();
-    showNotification(`已移除绘区 ${removed.CODE}`, 'info');
+    showNotification(`已移除 ${removed.CODE}`, 'info');
 }
 
 function showAllManual() {
@@ -576,7 +655,7 @@ function removeAllManual(btnEl) {
         manualPolygons = [];
         updateManualList();
         if (typeof updateStatSummary === 'function') updateStatSummary();
-        showNotification('已清空全部手动绘区', 'success');
+        showNotification('已清空全部手动绘制航警', 'success');
     }, '确认清空？');
 }
 
@@ -590,22 +669,4 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     document.getElementById('btnDrawManual')?.addEventListener('click', () => drawWarning());
-
-    document.getElementById('btnPresetSingle')?.addEventListener('click', () => {
-        const input = document.getElementById('warningInput');
-        if (input) input.value = MANUAL_PRESETS.single;
-        drawWarning(MANUAL_PRESETS.single);
-    });
-
-    document.getElementById('btnPresetMulti')?.addEventListener('click', () => {
-        const input = document.getElementById('warningInput');
-        if (input) input.value = MANUAL_PRESETS.multi;
-        drawWarning(MANUAL_PRESETS.multi);
-    });
-
-    document.getElementById('btnPresetCircle')?.addEventListener('click', () => {
-        const input = document.getElementById('warningInput');
-        if (input) input.value = MANUAL_PRESETS.circle;
-        drawWarning(MANUAL_PRESETS.circle);
-    });
 });

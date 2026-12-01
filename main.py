@@ -113,7 +113,7 @@ def main() -> None:
     host, port = config.HOST, config.PORT
     webview_host, webview_port = config.WEBVIEW_HOST, config.WEBVIEW_PORT
 
-    print(f"正在启动航图态势服务 ({host}:{port})...")
+    print(f"正在启动 NOTAM 服务 ({host}:{port})...")
     if wait_for_server(host, port):
         print("服务器已就绪，启动界面...")
     else:
@@ -129,7 +129,7 @@ def main() -> None:
             # The export fallback uses an HTML download link with a native save dialog.
             webview.settings['ALLOW_DOWNLOADS'] = True
             webview.create_window(
-                "NOTAMS 航图态势台",
+                "NOTAM落区查阅绘制工具",
                 f"http://{webview_host}:{webview_port}/placeholder",
                 width=1440,
                 height=900,

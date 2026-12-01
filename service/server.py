@@ -902,7 +902,7 @@ class LogCapture:
 
 log_capture = LogCapture()
 
-_NOISY_ENDPOINTS = ('GET /logs', 'POST /logs/clear', 'GET /api/runtime_status')
+_NOISY_ENDPOINTS = ('GET /logs', 'POST /logs/clear', 'GET /api/runtime_status', 'GET /api/ui_settings', 'POST /api/ui_settings')
 
 
 class PrintCapture:
@@ -960,9 +960,64 @@ class FlaskLogHandler(logging.Handler):
             log_capture.add_log(message)
 
 
+UI_SETTINGS_FILENAME = 'ui_settings.json'
+VALID_THEME_PREFS = ('system', 'light', 'dark')
+
+
+def load_ui_settings() -> dict:
+    """Load persisted UI settings from writable user data directory."""
+    defaults = {'theme': 'system'}
+    path = get_cache_path(UI_SETTINGS_FILENAME)
+    if not path.exists():
+        return defaults
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(raw, dict):
+            theme = str(raw.get('theme', 'system')).strip().lower()
+            if theme in VALID_THEME_PREFS:
+                defaults['theme'] = theme
+    except Exception:
+        pass
+    return defaults
+
+
+def save_ui_settings(patch: dict) -> dict:
+    """Persist validated UI settings to writable user data directory."""
+    current = load_ui_settings()
+    if isinstance(patch, dict) and 'theme' in patch:
+        theme = str(patch.get('theme', '')).strip().lower()
+        if theme not in VALID_THEME_PREFS:
+            raise ValueError('无效的主题设置')
+        current['theme'] = theme
+    path = get_cache_path(UI_SETTINGS_FILENAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix('.json.tmp')
+    tmp_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(tmp_path, path)
+    return current
+
+
 @app.route('/')
 def index():
-    return render_template('index.html', boundary_rules=browser_boundary_rules())
+    return render_template(
+        'index.html',
+        boundary_rules=browser_boundary_rules(),
+        ui_settings=load_ui_settings(),
+    )
+
+
+@app.route('/api/ui_settings', methods=['GET', 'POST'])
+def api_ui_settings():
+    if request.method == 'GET':
+        return jsonify(load_ui_settings())
+    payload = request.get_json(silent=True) or {}
+    try:
+        updated = save_ui_settings(payload)
+        return jsonify(updated)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except OSError as exc:
+        return jsonify({'error': f'保存设置失败: {exc}'}), 500
 
 
 @app.route('/placeholder')

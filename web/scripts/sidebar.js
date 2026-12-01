@@ -1,9 +1,8 @@
 // ==========================================================================
-// NOTAMS · Unified Right Inspector Drawer, Mini Timeline & Window Clusters
+// NOTAMS · Right Inspector Drawer, Consensus Window Timeline & Notice List
 // ==========================================================================
 
 var activeInspectorTab = 'live';
-var liveFilterMode = 'all';
 var liveSearchQuery = '';
 var isInspectorOpen = true;
 
@@ -67,36 +66,110 @@ function switchInspectorTab(tabName) {
 }
 
 // Mobile Bottom-Sheet Touch & Pointer Drag Controller (<= 768px)
+// Supports dragging header/handle to resize or dismiss, AND swiping up from bottom edge / expand button to open.
 (function initMobileBottomSheetDrag() {
     const handle = document.getElementById('inspectorDragHandle');
     const drawer = document.getElementById('inspectorDrawer');
+    const header = drawer?.querySelector('.inspector-header');
+    const expandBtn = document.getElementById('inspectorExpandBtn');
     if (!handle || !drawer) return;
 
     let dragging = false;
+    let dragMode = 'resize'; // 'resize' | 'pull-open'
+    let startX = 0;
     let startY = 0;
     let startHeight = 0;
+    let hasActivatedPull = false;
+    let suppressExpandClick = false;
 
     function isMobile() {
         return window.innerWidth <= 768;
     }
 
-    function clientY(e) {
-        return e.touches && e.touches.length ? e.touches[0].clientY : e.clientY;
+    function clientXY(e) {
+        if (e.touches && e.touches.length) {
+            return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }
+        return { x: e.clientX, y: e.clientY };
     }
 
-    function onStart(e) {
-        if (!isMobile()) return;
+    function startResizeDrag(e) {
+        if (!isMobile() || !drawer.classList.contains('open')) return;
+        const pt = clientXY(e);
         dragging = true;
-        startY = clientY(e);
+        dragMode = 'resize';
+        startX = pt.x;
+        startY = pt.y;
         startHeight = drawer.getBoundingClientRect().height;
-        drawer.style.transition = 'none';
-        document.body.style.userSelect = 'none';
+        hasActivatedPull = false;
+        if (e.currentTarget === handle) {
+            hasActivatedPull = true;
+            drawer.style.transition = 'none';
+            document.body.style.userSelect = 'none';
+        }
+    }
+
+    function startBottomPull(e) {
+        if (!isMobile() || drawer.classList.contains('open')) return;
+        if (e.touches && e.touches.length > 1) return;
+        const pt = clientXY(e);
+        const onExpand = expandBtn && expandBtn.contains(e.target);
+        const nearBottom = window.innerHeight - pt.y <= 72;
+        if (!onExpand && !nearBottom) return;
+        if (!onExpand && e.target.closest?.('input, textarea, select, .dock-popover, #measureHudPanel, #logPanel')) {
+            return;
+        }
+        dragging = true;
+        dragMode = 'pull-open';
+        startX = pt.x;
+        startY = pt.y;
+        startHeight = 0;
+        hasActivatedPull = false;
     }
 
     function onMove(e) {
         if (!dragging || !isMobile()) return;
+        const pt = clientXY(e);
+        const dx = pt.x - startX;
+        const dy = pt.y - startY;
+
+        if (dragMode === 'pull-open') {
+            if (!hasActivatedPull) {
+                if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
+                    dragging = false;
+                    return;
+                }
+                if (dy < -12 && Math.abs(dy) > Math.abs(dx)) {
+                    hasActivatedPull = true;
+                    suppressExpandClick = true;
+                    drawer.style.transition = 'none';
+                    drawer.classList.add('open');
+                    document.body.classList.add('drawer-open');
+                    if (expandBtn) expandBtn.style.display = 'none';
+                    document.body.style.userSelect = 'none';
+                } else {
+                    return;
+                }
+            }
+            if (e.cancelable) e.preventDefault();
+            const maxH = Math.round(window.innerHeight * 0.86);
+            const rawH = Math.max(84, Math.min(maxH, window.innerHeight - pt.y));
+            document.documentElement.style.setProperty('--mobile-sheet-height', `${rawH}px`);
+            return;
+        }
+
+        // Resize drag when open
+        if (!hasActivatedPull) {
+            if (Math.abs(dy) < 8) return;
+            if (Math.abs(dx) > Math.abs(dy)) {
+                dragging = false;
+                return;
+            }
+            hasActivatedPull = true;
+            drawer.style.transition = 'none';
+            document.body.style.userSelect = 'none';
+        }
         if (e.cancelable) e.preventDefault();
-        const dy = clientY(e) - startY;
         const rawH = startHeight - dy;
         const maxH = Math.round(window.innerHeight * 0.86);
         const clamped = Math.max(84, Math.min(maxH, rawH));
@@ -105,11 +178,30 @@ function switchInspectorTab(tabName) {
 
     function onEnd() {
         if (!dragging) return;
+        const wasPull = dragMode === 'pull-open';
+        const didMove = hasActivatedPull;
         dragging = false;
+        hasActivatedPull = false;
         drawer.style.transition = '';
         document.body.style.userSelect = '';
 
+        if (!didMove) return;
+
         const finalH = drawer.getBoundingClientRect().height;
+        if (wasPull) {
+            if (finalH < 120) {
+                toggleInspectorDrawer(false);
+            } else {
+                const minOpenH = Math.round(window.innerHeight * 0.44);
+                if (finalH < minOpenH) {
+                    document.documentElement.style.setProperty('--mobile-sheet-height', '46vh');
+                }
+                syncDrawerLayoutState();
+            }
+            setTimeout(() => { suppressExpandClick = false; }, 120);
+            return;
+        }
+
         if (finalH <= 115) {
             toggleInspectorDrawer(false);
             setTimeout(() => {
@@ -118,12 +210,27 @@ function switchInspectorTab(tabName) {
         }
     }
 
-    handle.addEventListener('mousedown', onStart);
-    handle.addEventListener('touchstart', onStart, { passive: true });
+    handle.addEventListener('mousedown', startResizeDrag);
+    handle.addEventListener('touchstart', startResizeDrag, { passive: true });
+    if (header) {
+        header.addEventListener('touchstart', startResizeDrag, { passive: true });
+    }
+    if (expandBtn) {
+        expandBtn.addEventListener('click', e => {
+            if (suppressExpandClick) {
+                e.stopImmediatePropagation();
+                e.preventDefault();
+            }
+        }, true);
+    }
+
+    document.addEventListener('touchstart', startBottomPull, { passive: true });
+    document.addEventListener('mousedown', startBottomPull);
     document.addEventListener('mousemove', onMove);
     document.addEventListener('touchmove', onMove, { passive: false });
     document.addEventListener('mouseup', onEnd);
     document.addEventListener('touchend', onEnd);
+    document.addEventListener('touchcancel', onEnd);
 
     window.addEventListener('resize', () => {
         if (!isMobile()) {
@@ -133,13 +240,26 @@ function switchInspectorTab(tabName) {
 })();
 
 // ==========================================================================
-// Launch Window Cluster Builder & Mini Timeline Renderer
+// Launch Window Cluster Builder & Multi-Lane Launch Window Timeline
 // ==========================================================================
 
 function formatWindowTitle(zones) {
     const fir = zones[0].fir;
     const label = fir && zones.every(zone => zone.fir === fir) ? fir : '航警窗口';
     return `${label} · ${zones.length} 片落区`;
+}
+
+function formatZoneTimeLine(windows, rawTimeStr) {
+    if (windows && windows.length > 0) {
+        const st = AeroGeo.evaluateWindowState(windows);
+        const primary = st.activeOrNextWin || windows[0];
+        const alt = windows.length > 1 ? ` (+${windows.length - 1} 备用)` : '';
+        return `${primary.bjtCompact}${alt}`;
+    }
+    if (rawTimeStr && rawTimeStr !== 'null' && rawTimeStr !== 'undefined') {
+        return rawTimeStr;
+    }
+    return '未标注生效时间';
 }
 
 function buildLiveClusters() {
@@ -171,25 +291,11 @@ function buildLiveClusters() {
             const rawMsg = dict.RAWMESSAGE?.[idx] || '';
             const source = dict.SOURCE?.[idx] || 'DAIP';
             const timeStr = dict.TIME?.[idx] || '';
-            const altitude = dict.ALTITUDE?.[idx] || '0';
             const poly = polygonAuto[idx];
             const meta = poly?._hudMeta || null;
             const fir = meta?.fir || AeroGeo.extractFir(rawMsg, code);
             const windows = AeroGeo.parseUtcWindows(timeStr);
-            const winState = AeroGeo.evaluateWindowState(windows, nowMs);
 
-            // Filter by source / active status pill
-            if (liveFilterMode === 'active' && !['active', 'soon', 'upcoming'].includes(winState.state)) {
-                continue;
-            }
-            if ((liveFilterMode === 'aero' || liveFilterMode === 'faa') && !['DAIP', 'FNS_NOTAM', 'DINS', 'ICAO_NOTAM'].includes(source)) {
-                continue;
-            }
-            if (liveFilterMode === 'msa' && !['MSA_NAV', 'MSI_NAV'].includes(source)) {
-                continue;
-            }
-
-            // Filter by search query (code, FIR, source, or raw message keywords)
             if (q) {
                 const hay = `${code} ${fir} ${source} ${rawMsg}`.toLowerCase();
                 if (!hay.includes(q)) continue;
@@ -201,38 +307,17 @@ function buildLiveClusters() {
                 source,
                 fir,
                 timeStr,
-                altitude,
                 rawMsg,
                 windows,
-                winState,
-                areaKm2: meta?.areaKm2 || 0,
-                lengthKm: meta?.lengthKm || 0,
-                widthKm: meta?.widthKm || 0,
-                envelopeLabel: meta?.envelopeLabel || `${meta?.lengthKm || 0}×${meta?.widthKm || 0}km`,
                 visible: visibleState[idx] !== false,
             });
         }
 
         if (zones.length === 0) continue;
 
-        // Aggregate the published time windows.
-        const allWindows = [];
-        const seenWinKey = new Set();
-        zones.forEach(z => {
-            z.windows.forEach(w => {
-                const wk = `${w.startMs}-${w.endMs}`;
-                if (!seenWinKey.has(wk)) {
-                    seenWinKey.add(wk);
-                    allWindows.push(w);
-                }
-            });
-        });
-
-        const clusterWinState = AeroGeo.evaluateWindowState(allWindows, nowMs);
-        clusterWinState.altCount = Math.max(0, ...zones.map(z => Math.max(0, z.windows.length - 1)));
+        const groupWin = AeroGeo.computeGroupWindow(zones, nowMs);
         const headline = formatWindowTitle(zones);
         const color = normalizeHex6(groupColors[clusterId] || currentColorPool[0]);
-        const repRawTime = zones[0].timeStr || '';
         const anyVisible = zones.some(z => z.visible);
 
         clusters.push({
@@ -240,9 +325,14 @@ function buildLiveClusters() {
             headline,
             color,
             zones,
-            allWindows,
-            winState: clusterWinState,
-            repRawTime,
+            coreStartMs: groupWin.coreStartMs,
+            coreEndMs: groupWin.coreEndMs,
+            envelopeStartMs: groupWin.envelopeStartMs,
+            envelopeEndMs: groupWin.envelopeEndMs,
+            hasCoarseEnvelope: groupWin.hasCoarseEnvelope,
+            summaryText: groupWin.summaryText,
+            winState: groupWin.winState,
+            altCount: groupWin.altCount,
             anyVisible,
         });
     }
@@ -259,21 +349,25 @@ function buildLiveClusters() {
 
 function renderMiniTimeline(clusters) {
     const wrap = document.getElementById('miniTimelineWrap');
+    const nowBar = document.getElementById('miniTimelineNowBar');
     const track = document.getElementById('miniTimelineTrack');
+    const axis = document.getElementById('miniTimelineAxis');
     const rangeLabel = document.getElementById('miniTimelineRangeLabel');
     if (!wrap || !track) return;
 
     const bars = [];
     clusters.forEach(cl => {
-        const w = cl.winState.activeOrNextWin || cl.allWindows[0];
-        if (w && w.startMs > 0 && w.endMs >= w.startMs) {
+        if (cl.coreStartMs > 0 && cl.coreEndMs >= cl.coreStartMs) {
             bars.push({
                 clusterId: cl.clusterId,
                 headline: cl.headline,
                 color: cl.color,
-                startMs: w.startMs,
-                endMs: Math.max(w.endMs, w.startMs + 30 * 60 * 1000),
-                bjtCompact: w.bjtCompact,
+                coreStartMs: cl.coreStartMs,
+                coreEndMs: Math.max(cl.coreEndMs, cl.coreStartMs + 30 * 60 * 1000),
+                envelopeStartMs: cl.envelopeStartMs || cl.coreStartMs,
+                envelopeEndMs: Math.max(cl.envelopeEndMs || cl.coreEndMs, cl.coreStartMs + 30 * 60 * 1000),
+                hasCoarseEnvelope: cl.hasCoarseEnvelope,
+                summaryText: cl.summaryText,
             });
         }
     });
@@ -285,44 +379,123 @@ function renderMiniTimeline(clusters) {
 
     wrap.style.display = 'block';
     const nowMs = Date.now();
-    let minMs = Math.min(...bars.map(b => b.startMs));
-    let maxMs = Math.max(...bars.map(b => b.endMs));
+    // Anchor viewport around the core launch windows (so a single coarse 10-day placeholder
+    // does not crush every precise 1-hour launch window into an invisible pixel).
+    let minMs = Math.min(...bars.map(b => b.coreStartMs));
+    let maxMs = Math.max(...bars.map(b => b.coreEndMs));
 
-    // Include NOW in timeline viewport if reasonably close (within 5 days)
-    if (Math.abs(nowMs - minMs) <= 5 * 86400 * 1000 || Math.abs(nowMs - maxMs) <= 5 * 86400 * 1000) {
+    if (Math.abs(nowMs - minMs) <= 7 * 86400 * 1000 || Math.abs(nowMs - maxMs) <= 7 * 86400 * 1000) {
         minMs = Math.min(minMs, nowMs - 2 * 3600 * 1000);
         maxMs = Math.max(maxMs, nowMs + 2 * 3600 * 1000);
     }
 
-    const pad = Math.max(3600 * 1000, (maxMs - minMs) * 0.06);
+    const pad = Math.max(3 * 3600 * 1000, (maxMs - minMs) * 0.08);
     const spanStart = minMs - pad;
     const spanEnd = maxMs + pad;
     const totalSpan = Math.max(1, spanEnd - spanStart);
 
-    function fmtAxis(ms) {
+    function fmtAxisShort(ms) {
         const d = new Date(ms + 8 * 3600 * 1000);
-        return `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:00`;
+        return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+    }
+
+    function fmtRange(ms) {
+        const d = new Date(ms + 8 * 3600 * 1000);
+        return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${String(d.getUTCHours()).padStart(2, '0')}:00`;
     }
 
     if (rangeLabel) {
-        rangeLabel.textContent = `${fmtAxis(spanStart)} ~ ${fmtAxis(spanEnd)} BJT`;
+        rangeLabel.textContent = `${fmtRange(spanStart)} ~ ${fmtRange(spanEnd)} (UTC+8)`;
     }
 
-    let html = '';
-    bars.forEach(b => {
-        const leftPct = Math.max(0, Math.min(98, ((b.startMs - spanStart) / totalSpan) * 100));
-        const widthPct = Math.max(2.2, Math.min(100 - leftPct, ((b.endMs - b.startMs) / totalSpan) * 100));
-        html += `<div class="timeline-seg" data-cluster-id="${b.clusterId}"
-            style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%; background:${b.color};"
-            title="${escapeHtmlSafe(b.headline)} · ${escapeHtmlSafe(b.bjtCompact)}"></div>`;
+    // Assign non-overlapping horizontal lanes based on core window intervals
+    const sortedBars = bars.slice().sort((a, b) => a.coreStartMs - b.coreStartMs);
+    const laneEnds = [];
+    const minVisualMs = totalSpan * 0.04;
+    sortedBars.forEach(b => {
+        const visualEnd = Math.max(b.coreEndMs, b.coreStartMs + minVisualMs);
+        let lane = laneEnds.findIndex(endMs => endMs <= b.coreStartMs);
+        if (lane === -1) {
+            lane = laneEnds.length;
+            laneEnds.push(visualEnd);
+        } else {
+            laneEnds[lane] = visualEnd;
+        }
+        b.lane = lane;
     });
 
+    const laneCount = Math.max(1, laneEnds.length);
+    const laneH = 14;
+    const trackH = laneCount * laneH + 6;
+    track.style.height = `${trackH}px`;
+
+    // Compute UTC+8 day-boundary ticks (local 00:00)
+    const offsetMs = 8 * 3600 * 1000;
+    const firstMidnightUtc = Math.ceil((spanStart + offsetMs) / 86400000) * 86400000 - offsetMs;
+    const dayTicks = [];
+    for (let t = firstMidnightUtc; t < spanEnd; t += 86400000) {
+        dayTicks.push(t);
+    }
+    const maxLabels = 5;
+    const labelStep = Math.max(1, Math.ceil(dayTicks.length / maxLabels));
+
+    let trackHtml = '';
+    let axisHtml = '';
+    dayTicks.forEach((t, idx) => {
+        const pct = ((t - spanStart) / totalSpan) * 100;
+        if (pct <= 1 || pct >= 99) return;
+        trackHtml += `<div class="timeline-day-grid" style="left:${pct.toFixed(2)}%;"></div>`;
+        if (idx % labelStep === 0 && pct >= 6 && pct <= 94) {
+            axisHtml += `<span class="timeline-tick-label" style="left:${pct.toFixed(2)}%;">${fmtAxisShort(t)}</span>`;
+        }
+    });
+
+    // Render coarse outer span (faint thin band) + core launch window (solid bar) per lane
+    sortedBars.forEach(b => {
+        const topPx = 3 + b.lane * laneH;
+        const tooltip = `${b.headline} · ${b.summaryText}`;
+
+        if (b.hasCoarseEnvelope) {
+            const envStart = Math.max(spanStart, b.envelopeStartMs);
+            const envEnd = Math.min(spanEnd, b.envelopeEndMs);
+            if (envEnd > envStart) {
+                const envLeft = Math.max(0, Math.min(99, ((envStart - spanStart) / totalSpan) * 100));
+                const envWidth = Math.max(1.5, Math.min(100 - envLeft, ((envEnd - envStart) / totalSpan) * 100));
+                trackHtml += `<div class="timeline-env" style="top:${topPx + 4}px; left:${envLeft.toFixed(2)}%; width:${envWidth.toFixed(2)}%; background:${b.color};"></div>`;
+            }
+        }
+
+        const leftPct = Math.max(0, Math.min(97.5, ((b.coreStartMs - spanStart) / totalSpan) * 100));
+        const widthPct = Math.max(2.4, Math.min(100 - leftPct, ((b.coreEndMs - b.coreStartMs) / totalSpan) * 100));
+        trackHtml += `<div class="timeline-seg" data-cluster-id="${b.clusterId}"
+            style="top:${topPx + 1}px; left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%; background:${b.color};"
+            title="${escapeHtmlSafe(tooltip)}"></div>`;
+    });
+
+    // Render non-red crisp NOW indicator: pointer sits ABOVE the track, neutral hairline inside
     if (nowMs >= spanStart && nowMs <= spanEnd) {
         const nowPct = ((nowMs - spanStart) / totalSpan) * 100;
-        html += `<div class="timeline-now-line" style="left:${nowPct.toFixed(2)}%;"></div>`;
+        const clampedLabelPct = Math.max(7, Math.min(93, nowPct));
+        const bjtNow = new Date(nowMs + offsetMs);
+        const nowTip = `当前 ${String(bjtNow.getUTCHours()).padStart(2, '0')}:${String(bjtNow.getUTCMinutes()).padStart(2, '0')} UTC+8`;
+        trackHtml += `<div class="timeline-now-line" style="left:${nowPct.toFixed(2)}%;"></div>`;
+        if (nowBar) {
+            nowBar.style.display = 'block';
+            nowBar.innerHTML = `
+                <span class="timeline-now-tag" style="left:${clampedLabelPct.toFixed(2)}%;" title="${nowTip}">当前</span>
+                <span class="timeline-now-caret" style="left:${nowPct.toFixed(2)}%;" aria-hidden="true"></span>
+            `;
+        }
+    } else if (nowBar) {
+        nowBar.style.display = 'none';
+        nowBar.innerHTML = '';
     }
 
-    track.innerHTML = html;
+    track.innerHTML = trackHtml;
+    if (axis) {
+        axis.innerHTML = axisHtml;
+        axis.style.display = axisHtml ? 'block' : 'none';
+    }
 
     track.querySelectorAll('.timeline-seg').forEach(seg => {
         const cid = seg.dataset.clusterId;
@@ -331,7 +504,11 @@ function renderMiniTimeline(clusters) {
         seg.addEventListener('click', () => {
             flyToCluster(cid);
             const card = document.querySelector(`.cluster-card[data-cluster-id="${cid}"]`);
-            if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            if (card) {
+                card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                card.classList.add('is-linked-hover');
+                setTimeout(() => card.classList.remove('is-linked-hover'), 900);
+            }
         });
     });
 }
@@ -339,9 +516,6 @@ function renderMiniTimeline(clusters) {
 function renderZoneActionSvg(kind, active = true) {
     if (kind === 'copy') {
         return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-    }
-    if (kind === 'locate') {
-        return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>`;
     }
     if (kind === 'eye') {
         return active
@@ -367,11 +541,7 @@ function updateSidebar() {
         renderMiniTimeline([]);
         container.innerHTML = `
             <div class="empty-state">
-                <div class="empty-state-title">${isSyncingLive ? '正在同步实时航警态势...' : '当前暂无活跃航警落区'}</div>
-                <div class="empty-state-sub">${isSyncingLive ? '纯 HTTP 直连全球飞行情报区 (DAIP) 与中国海事局 (MSA)' : '可点击左上角刷新按钮同步，或切换至「手动绘区」解析报文'}</div>
-                <div style="margin-top:10px;">
-                    <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">体验手动绘区智能解析 →</button>
-                </div>
+                <div class="empty-state-title">${isSyncingLive ? '正在同步航警...' : '当前暂无航警'}</div>
             </div>
         `;
         return;
@@ -383,8 +553,7 @@ function updateSidebar() {
     if (clusters.length === 0) {
         container.innerHTML = `
             <div class="empty-state">
-                <div class="empty-state-title">无匹配的筛选结果</div>
-                <div class="empty-state-sub">请尝试清除搜索词或切换上方来源胶囊</div>
+                <div class="empty-state-title">无匹配的航警</div>
             </div>
         `;
         return;
@@ -392,16 +561,16 @@ function updateSidebar() {
 
     let html = '';
     clusters.forEach(cl => {
-        const primaryWin = cl.winState.activeOrNextWin || cl.allWindows[0];
-        const winSummary = primaryWin ? `${primaryWin.bjtCompact} (${primaryWin.utcCompact})` : '时间待确认';
-        const altTag = cl.winState.altCount > 0 ? `<span class="alt-win-tag mono-num">+${cl.winState.altCount} 备用</span>` : '';
+        const altTag = cl.altCount > 0 ? `<span class="alt-win-tag mono-num">+${cl.altCount} 备用</span>` : '';
 
         let rowsHtml = '';
         cl.zones.forEach(z => {
             const srcMeta = getSourceMeta(z.source);
-            const altShort = !z.altitude || z.altitude === '0'
-                ? (srcMeta.kind === 'marine' ? 'SFC 海面' : '0 ~ INF m')
-                : z.altitude.replace('米', 'm');
+            const isMarine = srcMeta.kind === 'marine';
+            const firBadge = z.fir
+                ? `<span class="fir-tag mono-num">${isMarine ? escapeHtmlSafe(z.fir) : `飞航情报区 ${escapeHtmlSafe(z.fir)}`}</span>`
+                : '';
+            const zoneTime = formatZoneTimeLine(z.windows, z.timeStr);
 
             rowsHtml += `
                 <div class="zone-row ${z.visible ? '' : 'is-hidden'}" data-live-idx="${z.idx}"
@@ -412,22 +581,13 @@ function updateSidebar() {
                         <div class="zone-top-line">
                             <span class="zone-code mono-num">${escapeHtmlSafe(z.code)}</span>
                             <span class="src-pill ${srcMeta.pillClass}">${srcMeta.label}</span>
-                            ${z.fir ? `<span class="fir-tag mono-num">${escapeHtmlSafe(z.fir)}</span>` : ''}
+                            ${firBadge}
                         </div>
-                        <div class="zone-metrics-line mono-num">
-                            <span class="metric-chip">${escapeHtmlSafe(altShort)}</span>
-                            <span class="metric-sep">·</span>
-                            <span class="metric-chip">${AeroGeo.formatArea(z.areaKm2)}</span>
-                            <span class="metric-sep">·</span>
-                            <span class="metric-chip">${escapeHtmlSafe(z.envelopeLabel || `${z.lengthKm}×${z.widthKm}km`)}</span>
-                        </div>
+                        <div class="zone-metrics-line mono-num">${escapeHtmlSafe(zoneTime)}</div>
                     </div>
                     <div class="zone-actions">
                         <button type="button" class="row-icon-btn" title="复制原始报文" onclick="event.stopPropagation(); copyRaw(${z.idx})">
                             ${renderZoneActionSvg('copy')}
-                        </button>
-                        <button type="button" class="row-icon-btn" title="飞跃定位并查看详情" onclick="event.stopPropagation(); locateToNotam(${z.idx}, true)">
-                            ${renderZoneActionSvg('locate')}
                         </button>
                         <button type="button" class="row-icon-btn" title="${z.visible ? '隐藏该落区' : '显示该落区'}" onclick="event.stopPropagation(); toggleVisibility(${z.idx})">
                             ${renderZoneActionSvg('eye', z.visible)}
@@ -443,26 +603,23 @@ function updateSidebar() {
                 onmouseleave="hoverUnhighlightCluster('${cl.clusterId}')">
                 <div class="cluster-header" onclick="flyToCluster('${cl.clusterId}')">
                     <div class="cluster-title-wrap">
-                        <label class="color-dot-picker" title="调整该发射窗口组颜色" onclick="event.stopPropagation();">
+                        <label class="color-dot-picker" title="调整该组颜色" onclick="event.stopPropagation();">
                             <input type="color" value="${cl.color}"
                                 onchange="event.stopPropagation(); changeClusterColor('${cl.clusterId}', this.value)" />
                         </label>
                         <span class="cluster-title">${escapeHtmlSafe(cl.headline)}</span>
                     </div>
                     <div class="cluster-head-right">
-                        <span class="win-badge mono-num js-live-countdown ${cl.winState.badgeClass}" data-raw-time="${escapeHtmlSafe(cl.repRawTime)}">
+                        <span class="win-badge mono-num js-live-countdown ${cl.winState.badgeClass}" data-start-ms="${cl.coreStartMs}" data-end-ms="${cl.coreEndMs}">
                             ${escapeHtmlSafe(cl.winState.badgeText)}
                         </span>
-                        <button type="button" class="row-icon-btn" title="整组飞跃定位" onclick="event.stopPropagation(); flyToCluster('${cl.clusterId}')">
-                            ${renderZoneActionSvg('locate')}
-                        </button>
                         <button type="button" class="row-icon-btn" title="${cl.anyVisible ? '整组隐藏' : '整组显示'}" onclick="event.stopPropagation(); toggleClusterVisibility('${cl.clusterId}')">
                             ${renderZoneActionSvg('eye', cl.anyVisible)}
                         </button>
                     </div>
                 </div>
                 <div class="cluster-window-bar">
-                    <span class="cluster-time-text mono-num">${escapeHtmlSafe(winSummary)}</span>
+                    <span class="cluster-time-text mono-num">${escapeHtmlSafe(cl.summaryText)}</span>
                     ${altTag}
                 </div>
                 <div class="zone-matrix">${rowsHtml}</div>
@@ -555,9 +712,7 @@ function locateToNotam(index, openPopup = false) {
         updateSidebar();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
-        window.GlobeView.diveTo2DBounds(poly.getBounds(), getHudFitOptions(7), () => {
-            if (openPopup && map.hasLayer(poly)) poly.openPopup();
-        });
+        window.GlobeView.focusPolygon(poly, openPopup);
         return;
     }
     map.flyToBounds(poly.getBounds(), getHudFitOptions(7));
@@ -586,7 +741,7 @@ function hideAllAutoNotams() {
     updateSidebar();
 }
 
-// Wire Inspector Header, Tabs, Search & Filter Controls
+// Wire Inspector Header, Tabs & Search Controls
 document.addEventListener('DOMContentLoaded', () => {
     syncDrawerLayoutState();
 
@@ -614,14 +769,6 @@ document.addEventListener('DOMContentLoaded', () => {
             updateSidebar();
         });
     }
-
-    document.querySelectorAll('#liveFilterBar .filter-pill').forEach(pill => {
-        pill.addEventListener('click', () => {
-            liveFilterMode = pill.dataset.filter || 'all';
-            document.querySelectorAll('#liveFilterBar .filter-pill').forEach(p => p.classList.toggle('active', p === pill));
-            updateSidebar();
-        });
-    });
 
     document.getElementById('btnShowAllAuto')?.addEventListener('click', showAllAutoNotams);
     document.getElementById('btnHideAllAuto')?.addEventListener('click', hideAllAutoNotams);

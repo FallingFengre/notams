@@ -196,7 +196,7 @@ def test_map_tools_and_copies(local_map, touch):
             drawAllArchiveNotams();
         }''')
         click_geo(0, 540)
-        assert popup.get_by_text('历史归档').is_visible()
+        assert popup.get_by_text('历史航警').is_visible()
         button('固定弹窗').click()
         click_geo(2, 540)
         assert 'EGTT' in popup.locator('.hud-popup-section').inner_text()

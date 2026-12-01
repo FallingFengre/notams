@@ -147,21 +147,18 @@ async function clearLogs() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    // Basemap 3-state switcher in Floating Command Dock
-    document.querySelectorAll('.dock-seg-btn[data-basemap]').forEach(btn => {
-        btn.addEventListener('click', () => setBasemapMode(btn.dataset.basemap));
+    // Map layer switcher (Vector / Satellite) & Theme toggle (Light / Dark)
+    document.querySelectorAll('.dock-seg-btn[data-layer]').forEach(btn => {
+        btn.addEventListener('click', () => setMapLayer(btn.dataset.layer));
     });
 
-    // Auxiliary map layer & 3D Globe toggles
+    document.getElementById('btnToggleTheme')?.addEventListener('click', () => {
+        toggleThemeMode();
+    });
+
+    // 3D Globe toggle
     document.getElementById('btnToggleGlobe')?.addEventListener('click', () => {
         if (window.GlobeView) window.GlobeView.toggle();
-    });
-
-    const btnSites = document.getElementById('btnToggleSites');
-    btnSites?.addEventListener('click', () => {
-        const next = !sitesVisible;
-        setSitesVisibility(next);
-        btnSites.classList.toggle('active', next);
     });
 
     // Popover triggers & close buttons
@@ -243,14 +240,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
         if (e.key === '1') {
-            setBasemapMode('dark');
-            showNotification('已切换至：暗夜深空航图', 'info', 1400);
+            setMapLayer('vector');
+            showNotification('已切换至：矢量图层', 'info', 1400);
         } else if (e.key === '2') {
-            setBasemapMode('light');
-            showNotification('已切换至：浅色矢量底图', 'info', 1400);
-        } else if (e.key === '3') {
-            setBasemapMode('satellite');
-            showNotification('已切换至：高清卫星影像', 'info', 1400);
+            setMapLayer('satellite');
+            showNotification('已切换至：卫星图层', 'info', 1400);
+        } else if (e.key === 't' || e.key === 'T') {
+            e.preventDefault();
+            toggleThemeMode();
+            showNotification(`已切换至：${currentTheme === 'light' ? '明亮模式' : '暗黑模式'}`, 'info', 1400);
         } else if (e.key === 'g' || e.key === 'G') {
             e.preventDefault();
             if (window.GlobeView) window.GlobeView.toggle();

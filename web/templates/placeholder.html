@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NOTAMS · 航图态势台</title>
+    <title>NOTAM落区查阅绘制工具</title>
     <link rel="icon" href="/favicon.ico" />
     <style>
         :root {
@@ -156,22 +156,22 @@
                 </defs>
             </svg>
         </div>
-        <div class="badge"><span class="pulse-dot"></span>AERO TELEMETRY HUD</div>
-        <div class="title">NOTAMS 航图态势台</div>
+        <div class="badge">AERO TELEMETRY HUD</div>
+        <div class="title">NOTAM落区查阅绘制工具</div>
         <div class="telemetry">
-            <span id="bootClock">--:--:-- Z</span>
+            <span id="bootClock">--:--:-- UTC+8</span>
             <span>·</span>
-            <span id="bootStatus">INITIALIZING CORE...</span>
+            <span id="bootStatus">INITIALIZING...</span>
         </div>
     </div>
     <script>
         function tickBootClock() {
-            const now = new Date();
-            const hh = String(now.getUTCHours()).padStart(2, '0');
-            const mm = String(now.getUTCMinutes()).padStart(2, '0');
-            const ss = String(now.getUTCSeconds()).padStart(2, '0');
+            const bjt = new Date(Date.now() + 8 * 3600 * 1000);
+            const hh = String(bjt.getUTCHours()).padStart(2, '0');
+            const mm = String(bjt.getUTCMinutes()).padStart(2, '0');
+            const ss = String(bjt.getUTCSeconds()).padStart(2, '0');
             const el = document.getElementById('bootClock');
-            if (el) el.textContent = `${hh}:${mm}:${ss} Z`;
+            if (el) el.textContent = `${hh}:${mm}:${ss} UTC+8`;
         }
         tickBootClock();
         setInterval(tickBootClock, 1000);

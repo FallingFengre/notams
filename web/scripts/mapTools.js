@@ -83,17 +83,18 @@ function viewportCanvas(name, zIndex, paint) {
         paint(ctx, w, h);
     }
     function refresh() { if (frame == null) frame = requestAnimationFrame(draw); }
-    map.on('move zoomend resize', refresh);
+    map.on('move zoomend resize basemapchange', refresh);
     draw();
     return {refresh, remove() {
         cancelAnimationFrame(frame);
-        map.off('move zoomend resize', refresh);
+        map.off('move zoomend resize basemapchange', refresh);
         canvas.remove();
     }};
 }
 
 function addGraticule() {
     return viewportCanvas('graticule', 330, (ctx, w, h) => {
+        const isDark = typeof currentBasemapMode !== 'undefined' && currentBasemapMode !== 'light';
         const bounds = map.getBounds();
         const stepFor = span => {
             const base = 10 ** Math.floor(Math.log10(Math.max(span, 0.000001)));
@@ -101,9 +102,14 @@ function addGraticule() {
         };
         const line = (x, y, x2, y2, label, tx, ty) => {
             ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x2, y2);
-            ctx.strokeStyle = 'rgba(34,61,82,.5)'; ctx.lineWidth = 1; ctx.stroke();
-            ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.strokeText(label, tx, ty);
-            ctx.fillStyle = '#233d50'; ctx.fillText(label, tx, ty);
+            ctx.strokeStyle = isDark ? 'rgba(148, 210, 255, 0.36)' : 'rgba(34, 61, 82, 0.5)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.strokeStyle = isDark ? 'rgba(6, 11, 20, 0.92)' : '#fff';
+            ctx.lineWidth = 3;
+            ctx.strokeText(label, tx, ty);
+            ctx.fillStyle = isDark ? '#e2e8f0' : '#233d50';
+            ctx.fillText(label, tx, ty);
         };
         ctx.font = '12px sans-serif'; ctx.lineJoin = 'round';
         const latStep = stepFor((bounds.getNorth() - bounds.getSouth()) * 95 / h);

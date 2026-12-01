@@ -93,13 +93,36 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
         raw = ("琼航警0001/26 自2099年01月01日0100时至0200时。"
                " AREA A BOUNDED BY 01-00.00N/001-00.00E, 01-00.00N/002-00.00E, 02-00.00N/002-00.00E."
                " AREA B BOUNDED BY 04-00.00N/004-00.00E, 04-00.00N/005-00.00E, 05-00.00N/005-00.00E.")
-        index = Mock(status_code=200, text='<li><a href="/test"><span>火箭测试</span></a></li>')
-        detail = Mock(status_code=200, text=f'<div class="text" id="ch_p">{raw}</div>')
-        with patch("service.fetch.MSA_NAV_SEARCH.requests.get", side_effect=[index, detail]):
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        index_html = (
+            '<html><body><ul><li class="left_nav_list"><span class="nav_lv1_text">航行警告</span>'
+            '<div class="nav_lv2_list"><a href="/94df14ce1110415da44e67593e76619f/index.jhtml">海南海事局</a></div></li></ul>'
+            f'<a href="/html/cnmsa/hxaq/article/2099/test.html"><span class="name">火箭测试</span>'
+            f'<span class="time">{today_str}</span></a>'
+            '<script>pageParam.count = 1; pageParam.limit = 20;</script></body></html>'
+        )
+        detail_html = (
+            f'<html><head><meta name="ArticleTitle" content="火箭测试—琼航警0001/26">'
+            f'<meta name="PubDate" content="{today_str} 10:00">'
+            f'<meta name="ContentSource" content="海南海事局"></head>'
+            f'<body><div class="text" id="ch_p"><p>{raw}</p></div></body></html>'
+        )
+        index = Mock(status_code=200, text=index_html)
+        detail = Mock(status_code=200, text=detail_html)
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("service.fetch.MSA_NAV_SEARCH.get_cache_path", return_value=Path(tmp) / "msa_cache.json"),
+              patch("service.fetch.MSA_NAV_SEARCH.DEFAULT_DELAY", 0),
+              patch("service.fetch.MSA_NAV_SEARCH.requests.get", side_effect=[index, detail])):
             result = MSA_NAV_SEARCH()
-        self.assertEqual(result["RAWMESSAGE"], [raw, raw])
+        self.assertEqual(len(result["RAWMESSAGE"]), 2)
+        self.assertTrue(all(raw in msg for msg in result["RAWMESSAGE"]))
         self.assertEqual([len(area["points"]) for area in result["GEOMETRY"]], [3, 3])
-        with (patch.multiple(config, FETCH_DAIP=False, FETCH_FNS=False, FETCH_DINS=False, FETCH_MSI=False, FETCH_MSA=True),
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("service.fetch.MSA_NAV_SEARCH.get_cache_path", return_value=Path(tmp) / "msa_cache.json"),
+              patch("service.fetch.MSA_NAV_SEARCH.DEFAULT_RETRIES", 0),
+              patch("service.fetch.MSA_NAV_SEARCH.DEFAULT_DELAY", 0),
+              patch.multiple(config, FETCH_DAIP=False, FETCH_FNS=False, FETCH_DINS=False, FETCH_MSI=False, FETCH_MSA=True),
               patch("service.server._msa_cache_entry", None),
               patch("service.fetch.MSA_NAV_SEARCH.requests.get", side_effect=[Mock(status_code=503), index, detail]) as fetch):
             first = app.test_client().get("/fetch").get_json()
@@ -107,6 +130,57 @@ class TestAreaGeometryAndAviationParser(unittest.TestCase):
         self.assertIn("503", first["ERRORS"]["MSA"])
         self.assertEqual(second["NUM"], 2)
         self.assertEqual(fetch.call_count, 3)
+
+    def test_chinese_maritime_circle_and_sector_variants(self):
+        # Real-world case: 粤航警874/26 (circle + sector in a single sentence + cross-month time window)
+        yue874 = (
+            "粤航警874/26，南海，2026年11月30日0000时至12月1日1200时，"
+            "在以21-08.2N 112-41.2E为圆心，半径2.5千米的圆形海域内和"
+            "以21-08.2N 112-41.2E为圆心，方位175.2度至211.2度，半径10千米的扇形的海域进行火箭发射。禁止驶入。"
+        )
+        areas = parse_areas(yue874, strict=True)
+        self.assertEqual([a["type"] for a in areas], ["circle", "sector"])
+        self.assertAlmostEqual(areas[0]["center"][0], 21 + 8.2 / 60, places=5)
+        self.assertAlmostEqual(areas[0]["center"][1], 112 + 41.2 / 60, places=5)
+        self.assertEqual(areas[0]["radiusMeters"], 2500)
+        self.assertEqual(areas[1]["radiusMeters"], 10000)
+        self.assertEqual((areas[1]["startBearing"], areas[1]["endBearing"], areas[1]["direction"]),
+                         (175.2, 211.2, "CLOCKWISE"))
+
+        # Verify manual API parses both areas + cross-month UTC+8 -> UTC time window cleanly
+        manual_resp = app.test_client().post("/api/parse_manual", json={"raw": yue874})
+        self.assertEqual(manual_resp.status_code, 200)
+        payload = manual_resp.get_json()
+        self.assertEqual([item["geometry_type"] for item in payload["items"]], ["circle", "sector"])
+        self.assertEqual(payload["items"][0]["time"], "29 NOV 16:00 2026 UNTIL 01 DEC 04:00 2026")
+
+        # Clause-order independence, shared center, annular sector, wrap-around bearing, CCW, Chinese hemisphere prefix, polygon+circle
+        reordered = parse_areas("以 21-08.2N 112-41.2E 为圆心，半径 10 千米，方位 175.2° 至 211.2° 的扇形水域", strict=True)
+        self.assertEqual(len(reordered), 1)
+        self.assertEqual(reordered[0]["type"], "sector")
+
+        shared = parse_areas(
+            "以 21-08.2N 112-41.2E 为圆心，半径 2.5 千米的圆形海域和方位 175.2 度至 211.2 度、半径 10 千米的扇形海域",
+            strict=True,
+        )
+        self.assertEqual([a["type"] for a in shared], ["circle", "sector"])
+        self.assertEqual(shared[0]["center"], shared[1]["center"])
+
+        annular = parse_areas("以 21-08.2N 112-41.2E 为圆心，半径 2 至 10 千米，真方位 350 度至 20 度的扇形海域", strict=True)
+        self.assertEqual(annular[0]["type"], "sector")
+        self.assertEqual(annular[0]["innerRadiusMeters"], 2000)
+        self.assertEqual(annular[0]["radiusMeters"], 10000)
+
+        reversed_zh = parse_areas("半径 5 公里，以北纬21°08.2′、东经112°41.2′为圆心的圆形区域", strict=True)
+        self.assertEqual(reversed_zh[0]["type"], "circle")
+        self.assertEqual(reversed_zh[0]["radiusMeters"], 5000)
+
+        poly_circle = parse_areas(
+            "下列四点连线水域：21-00.0N 112-00.0E、21-00.0N 113-00.0E、22-00.0N 113-00.0E、22-00.0N 112-00.0E，"
+            "以及以21-08.2N 112-41.2E为圆心，半径2.5千米的圆形海域",
+            strict=True,
+        )
+        self.assertEqual([a["type"] for a in poly_circle], ["polygon", "circle"])
 
     def test_explicit_sector_and_arc(self):
         (sector,) = parse_areas(

@@ -213,6 +213,8 @@ __marimo__/
 # data file
 notam_results.json
 msi_result.json
+msa_cache.json
+ui_settings.json
 
 # local OS & AI tool state
 .DS_Store

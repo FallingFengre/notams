@@ -62,7 +62,7 @@ async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = fa
             if (!resp.ok || res.error) {
                 showNotification('保存失败：' + (res.error || 'HTTP ' + resp.status), 'error');
             } else if (res.success) {
-                showNotification(`态势图已保存至 ${res.filePath}`, 'success');
+                showNotification(`图片已保存至 ${res.filePath}`, 'success');
             } else if (res.fallback_download) {
                 triggerBrowserDownload(dataURL, fileName);
                 showNotification(`已交给系统下载：${fileName}`, 'info');
@@ -85,7 +85,7 @@ async function exportMapAsImage() {
 
     const originalHtml = exportBtn.innerHTML;
     const setProgress = pct => {
-        exportBtn.innerHTML = `<span class="ticker-spinner"></span><span class="mono-num">正在渲染态势图 ${pct}%</span>`;
+        exportBtn.innerHTML = `<span class="ticker-spinner"></span><span class="mono-num">正在导出图片 ${pct}%</span>`;
     };
 
     exportBtn.disabled = true;

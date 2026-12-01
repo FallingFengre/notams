@@ -13,34 +13,14 @@ var runtimeState = {
     realtimeSources: ['DAIP', 'MSA'],
 };
 
-function setTelemetryStatus(state, labelText) {
-    const dot = document.getElementById('statusDot');
-    const label = document.getElementById('statusLabel');
-    if (!dot || !label) return;
-
-    dot.className = 'status-dot';
-    if (state === 'live') dot.classList.add('status-live');
-    else if (state === 'syncing') dot.classList.add('status-syncing');
-    else if (state === 'cache') dot.classList.add('status-cache');
-    else dot.classList.add('status-warn');
-
-    label.textContent = labelText;
+function setTelemetryStatus(_state, _labelText) {
+    // Status pill removed from top-left bar; sync progress uses #syncTicker and errors use toasts.
 }
 
 function updateStatSummary() {
-    const el = document.getElementById('statSummary');
-    if (!el) return;
-
-    const clusterCount = dict && dict.CLASSIFY ? Object.keys(dict.CLASSIFY).length : 0;
     const liveZoneCount = dict ? dict.NUM || 0 : 0;
     const archiveCount = typeof archiveDict !== 'undefined' && archiveDict ? archiveDict.NUM || 0 : 0;
     const manualCount = typeof manualNotams !== 'undefined' && Array.isArray(manualNotams) ? manualNotams.length : 0;
-
-    let extra = '';
-    if (archiveCount > 0) extra += ` · +${archiveCount} 归档`;
-    if (manualCount > 0) extra += ` · +${manualCount} 手绘`;
-
-    el.textContent = `${clusterCount} 窗口 · ${liveZoneCount} 落区${extra}`;
 
     const totalBadge = document.getElementById('expandTotalBadge');
     if (totalBadge) {
@@ -48,29 +28,22 @@ function updateStatSummary() {
     }
 }
 
-// 1-second real-time dual clock (UTC Z + UTC+8 BJT) & live cluster countdown refresh
+// 1-second UTC+8 clock & live cluster countdown refresh
 function tickTelemetryClocks() {
-    const now = new Date();
-    const utcH = String(now.getUTCHours()).padStart(2, '0');
-    const utcM = String(now.getUTCMinutes()).padStart(2, '0');
-    const utcS = String(now.getUTCSeconds()).padStart(2, '0');
-
-    const bjt = new Date(now.getTime() + 8 * 3600 * 1000);
+    const nowMs = Date.now();
+    const bjt = new Date(nowMs + 8 * 3600 * 1000);
     const bjtH = String(bjt.getUTCHours()).padStart(2, '0');
     const bjtM = String(bjt.getUTCMinutes()).padStart(2, '0');
     const bjtS = String(bjt.getUTCSeconds()).padStart(2, '0');
 
-    const clockUtcEl = document.getElementById('clockUtc');
     const clockBjtEl = document.getElementById('clockBjt');
-    if (clockUtcEl) clockUtcEl.textContent = `${utcH}:${utcM}:${utcS}Z`;
     if (clockBjtEl) clockBjtEl.textContent = `${bjtH}:${bjtM}:${bjtS}`;
 
     // Refresh live countdown badges in-place without re-rendering list DOM
-    const nowMs = now.getTime();
-    document.querySelectorAll('.js-live-countdown[data-raw-time]').forEach(badge => {
-        const rawTime = badge.dataset.rawTime || '';
-        const windows = AeroGeo.parseUtcWindows(rawTime);
-        const st = AeroGeo.evaluateWindowState(windows, nowMs);
+    document.querySelectorAll('.js-live-countdown[data-start-ms]').forEach(badge => {
+        const startMs = Number(badge.dataset.startMs || 0);
+        const endMs = Number(badge.dataset.endMs || 0);
+        const st = AeroGeo.formatCountdown(startMs, endMs, nowMs);
         badge.textContent = st.badgeText;
         badge.className = `win-badge mono-num js-live-countdown ${st.badgeClass}`;
     });
@@ -184,11 +157,7 @@ async function refetchData(force = false) {
     if (refreshSvg) refreshSvg.classList.add('spinning');
 
     setTelemetryStatus('syncing', 'SYNCING');
-    startSyncTicker(
-        force
-            ? '正在强制同步 DAIP 全球飞行情报区与中国海事局实时落区...'
-            : '正在直连 DAIP 与海事局加载实时航警态势...'
-    );
+    startSyncTicker(force ? '正在刷新航警...' : '正在加载航警...');
 
     try {
         const url = force ? '/fetch?force=1' : '/fetch';
@@ -210,23 +179,20 @@ async function refetchData(force = false) {
         if (hasErrors) {
             setTelemetryStatus('warn', 'DEGRADED');
             const errDetail = Object.entries(data.ERRORS).map(([k, v]) => `${k}: ${v}`).join('; ');
-            showNotification(`部分实时源连接异常 (${errDetail})`, 'warning');
+            showNotification(`部分数据源异常 (${errDetail})`, 'warning');
         } else if (dict.FROM_CACHE) {
             setTelemetryStatus('cache', 'CACHE');
-            if (force) showNotification(`态势已同步（${dict.NUM} 片落区）`, 'success');
+            if (force) showNotification(`已同步 ${dict.NUM} 条航警`, 'success');
         } else {
             setTelemetryStatus('live', 'LIVE');
             if (force) {
-                showNotification(
-                    `在线同步完成：${Object.keys(dict.CLASSIFY || {}).length} 个窗口 · ${dict.NUM} 片落区`,
-                    'success'
-                );
+                showNotification(`已同步 ${dict.NUM} 条航警`, 'success');
             }
         }
     } catch (err) {
-        console.error('获取航警态势失败:', err);
+        console.error('获取航警失败:', err);
         setTelemetryStatus('warn', 'OFFLINE');
-        showNotification('连接实时航警源异常，离线手动绘区与测距功能仍完全可用', 'warning');
+        showNotification('连接数据源异常，手动绘制与测距仍可用', 'warning');
         if (typeof updateSidebar === 'function') {
             updateSidebar();
         }

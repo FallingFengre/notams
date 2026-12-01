@@ -12,43 +12,37 @@ var regionOverlayTimer = null;
 
 const ICAO_REGIONS = {
     internal: {
-        name: '中国内陆及近海情报区',
+        name: '内陆及近海',
         bounds: [[45, 96], [45, 134], [18, 134], [18, 96]],
         center: [33.5, 110.5],
         showPoly: false,
     },
-    ZJSA: {
-        name: 'ZJSA · 三亚飞行情报区',
-        bounds: [[20.5, 107.5], [20.5, 117.5], [16.75, 114.0], [10.5, 114.0], [14.5, 112.0], [17.44, 108.7]],
-        center: [17.2, 112.0],
-        showPoly: true,
-    },
-    RPHI: {
-        name: 'RPHI · 马尼拉飞行情报区',
-        bounds: [[21.031, 117.539], [16.75, 113.979], [10.475, 113.979], [4.071, 119.956], [4.071, 132.48], [6.914, 130.019], [20.949, 130.019]],
-        center: [13.5, 122.6],
-        showPoly: true,
-    },
     VVTS: {
-        name: 'VVTS · 胡志明飞行情报区',
+        name: 'VVTS',
         bounds: [[17.443, 108.706], [14.486, 112.002], [14.486, 114.001], [10.518, 113.979], [7.001, 108.003], [8.829, 102.532]],
         center: [11.9, 109.8],
         showPoly: true,
     },
+    RPHI: {
+        name: 'RPHI',
+        bounds: [[21.031, 117.539], [16.75, 113.979], [10.475, 113.979], [4.071, 119.956], [4.071, 132.48], [6.914, 130.019], [20.949, 130.019]],
+        center: [13.5, 122.6],
+        showPoly: true,
+    },
     RJJJ: {
-        name: 'RJJJ · 福冈飞行情报区',
+        name: 'RJJJ',
         bounds: [[20.99, 121.458], [23.552, 124.007], [29.982, 124.051], [29.982, 125.326], [42.995, 146.815], [27.009, 154.989], [21.032, 154.989]],
         center: [26.5, 134.0],
         showPoly: true,
     },
     KZAK: {
-        name: 'KZAK · 奥克兰洋区 (西太平洋)',
+        name: 'KZAK',
         bounds: [[21.032, 154.989], [3.76, 179.96], [3.585, 133.105], [7.433, 129.941], [21.028, 130.029]],
         center: [13.4, 148.0],
         showPoly: true,
     },
     VCCF: {
-        name: 'VCCF · 科伦坡飞行情报区',
+        name: 'VCCF',
         bounds: [[6.037, 78.086], [-1.862, 78.086], [-2.037, 91.885], [6.037, 91.973], [10.126, 81.777]],
         center: [3.5, 84.7],
         showPoly: true,
@@ -141,7 +135,6 @@ function toggleArchiveSidebar() {
                 selectedYear = year;
                 selectedMonth = month;
                 selectedDay = day;
-                document.querySelectorAll('[data-archive-offset]').forEach(p => p.classList.remove('active'));
                 renderCalendar();
                 updateDateLabel();
                 calendarPopup.classList.remove('show');
@@ -150,14 +143,6 @@ function toggleArchiveSidebar() {
             calendarGrid.appendChild(dayEl);
         }
     }
-
-    document.querySelectorAll('[data-archive-offset]').forEach(pill => {
-        pill.addEventListener('click', () => {
-            const offset = parseInt(pill.dataset.archiveOffset, 10) || 1;
-            document.querySelectorAll('[data-archive-offset]').forEach(p => p.classList.toggle('active', p === pill));
-            applyDateOffset(offset);
-        });
-    });
 
     btnSelectDate.addEventListener('click', e => {
         e.stopPropagation();
@@ -182,11 +167,11 @@ function toggleArchiveSidebar() {
     btnSearch.addEventListener('click', async () => {
         if (runtimeState && runtimeState.lightweightBundle) {
             syncArchiveRuntimeState();
-            showNotification('当前轻量桌面版免装 300MB 浏览器内核；全球实时与待生效航警已在「实时态势」全量覆盖', 'info', 3400);
+            showNotification('当前轻量版未包含历史航警查询所需的浏览器内核', 'info', 3400);
             return;
         }
         if (!selectedYear || !selectedMonth || !selectedDay) {
-            showNotification('请先选择检索基准日期', 'warning');
+            showNotification('请先选择日期', 'warning');
             return;
         }
         const dateStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`;
@@ -195,12 +180,12 @@ function toggleArchiveSidebar() {
 
     btnClear?.addEventListener('click', () => {
         if (!archiveDict || !archiveDict.NUM) {
-            showNotification('当前没有已加载的历史归档航警', 'info');
+            showNotification('当前没有已加载的历史航警', 'info');
             return;
         }
         triggerInlineConfirm(btnClear, () => {
             clearArchiveNotams();
-            showNotification('已清除历史归档落区', 'success');
+            showNotification('已清除历史航警', 'success');
         }, '确认清除？');
     });
 
@@ -248,13 +233,13 @@ async function searchArchiveNotams(date, region) {
                 runtimeState.lightweightBundle = true;
                 runtimeState.archiveAvailable = false;
                 syncArchiveRuntimeState();
-                showNotification('轻量桌面版采用纯 HTTP 实时引擎，历史归档可在源码环境启用', 'info', 3200);
+                showNotification('轻量版未包含历史航警查询所需的浏览器内核', 'info', 3200);
                 return;
             }
             if (data && data.kernel_missing) {
                 runtimeState.camoufoxReady = false;
                 renderArchiveKernelMissingHint();
-                showNotification('首次检索历史归档需先初始化 Camoufox 浏览器内核', 'warning');
+                showNotification('首次检索历史航警需先初始化 Camoufox 浏览器内核', 'warning');
                 return;
             }
             throw new Error(data.error || `HTTP ${resp.status}`);
@@ -291,7 +276,7 @@ async function triggerArchiveKernelSetup() {
     try {
         runtimeState.camoufoxInstalling = true;
         renderArchiveKernelMissingHint();
-        showNotification('已在后台启动归档浏览器内核下载，可在终端日志查看进度', 'info');
+        showNotification('已在后台启动浏览器内核下载，可在终端日志查看进度', 'info');
 
         const resp = await fetch('/api/setup_browser', {
             method: 'POST',
@@ -303,7 +288,7 @@ async function triggerArchiveKernelSetup() {
             runtimeState.camoufoxInstalling = false;
             runtimeState.camoufoxReady = true;
             syncArchiveRuntimeState();
-            showNotification('归档浏览器内核已就绪，现在可按日期检索历史航警', 'success');
+            showNotification('浏览器内核已就绪，现在可按日期检索历史航警', 'success');
             return;
         }
         const pollId = setInterval(async () => {
@@ -315,17 +300,17 @@ async function triggerArchiveKernelSetup() {
                 runtimeState.camoufoxReady = Boolean(st.camoufox.ready);
                 syncArchiveRuntimeState();
                 if (st.camoufox.ready) {
-                    showNotification('归档浏览器内核初始化完成！', 'success');
+                    showNotification('浏览器内核初始化完成', 'success');
                 } else {
                     renderArchiveKernelMissingHint();
-                    showNotification(`归档内核下载失败：${st.camoufox.error || '请检查网络连接'}`, 'error');
+                    showNotification(`浏览器内核下载失败：${st.camoufox.error || '请检查网络连接'}`, 'error');
                 }
             }
         }, 1500);
     } catch (err) {
         runtimeState.camoufoxInstalling = false;
         renderArchiveKernelMissingHint();
-        showNotification(`启动归档内核下载失败：${err.message}`, 'error');
+        showNotification(`启动内核下载失败：${err.message}`, 'error');
     }
 }
 
@@ -334,24 +319,17 @@ function renderArchiveLightweightHint() {
     const btnSearch = document.getElementById('btnSearchArchive');
     if (btnSearch) {
         btnSearch.classList.add('is-muted-lightweight');
-        btnSearch.title = '当前为免浏览器内核的纯 HTTP 轻量包；点击查看源码归档扩展说明';
+        btnSearch.title = '当前轻量版未包含历史航警查询所需的浏览器内核';
     }
     if (!container || (archiveDict && archiveDict.NUM > 0)) return;
     container.innerHTML = `
         <div class="archive-lightweight-card">
-            <div class="archive-lw-badge mono-num">PURE HTTP · ZERO BROWSER KERNEL</div>
-            <div class="archive-lw-title">轻量桌面版 · 纯 HTTP 实时引擎模式</div>
+            <div class="archive-lw-title">历史航警查询不可用</div>
             <p class="archive-lw-desc">
-                当前轻量版采用 <b>DAIP + 中国海事局 MSA</b> 纯 HTTP 直连架构，免去约 300MB 无头浏览器内核依赖。
-                全球重点 FIR 当前生效与未来待发航警已在<b>「实时态势」</b>全量覆盖；已有历史报文原文也可直接粘贴至<b>「手动绘区」</b>秒级还原。
+                当前轻量版未打包浏览器内核，无法按日期检索历史航警。如需使用，请在源码环境安装可选依赖：
             </p>
             <div class="archive-lw-code-box">
-                <div class="archive-lw-code-label">如需按日期回溯已过期的 FAA 历史归档，可在源码环境安装可选扩展：</div>
                 <code class="mono-num">pip install ".[archive]" &amp;&amp; python -m camoufox fetch</code>
-            </div>
-            <div class="archive-lw-actions">
-                <button type="button" class="hud-btn hud-btn-secondary hud-btn-xs" onclick="switchInspectorTab('live')">查看实时态势</button>
-                <button type="button" class="hud-btn hud-btn-ghost hud-btn-xs" onclick="switchInspectorTab('manual')">去手动绘区解析报文 →</button>
             </div>
         </div>
     `;
@@ -367,11 +345,10 @@ function renderArchiveKernelMissingHint() {
     const installing = Boolean(runtimeState && runtimeState.camoufoxInstalling);
     container.innerHTML = `
         <div class="empty-state">
-            <div class="empty-state-title">${installing ? '正在后台初始化 Camoufox 归档内核...' : '历史归档扩展未初始化内核'}</div>
-            <div class="empty-state-sub">FAA 已过期历史归档需通过无头浏览器会话查询（实时态势不受影响）</div>
+            <div class="empty-state-title">${installing ? '正在初始化浏览器内核...' : '未初始化浏览器内核'}</div>
             <div style="margin-top:10px;">
                 <button type="button" class="hud-btn hud-btn-secondary hud-btn-xs" ${installing ? 'disabled' : ''} onclick="triggerArchiveKernelSetup()">
-                    ${installing ? '正在下载内核...' : '一键初始化归档内核'}
+                    ${installing ? '正在下载...' : '初始化内核'}
                 </button>
             </div>
         </div>
@@ -394,7 +371,6 @@ function syncArchiveRuntimeState() {
             container.innerHTML = `
                 <div class="empty-state">
                     <div class="empty-state-title">尚未加载历史航警</div>
-                    <div class="empty-state-sub">选择上方日期与情报区，回溯已归档火箭残骸落区</div>
                 </div>
             `;
         }
@@ -497,8 +473,7 @@ function renderArchiveList() {
     if (!archiveDict || count === 0) {
         container.innerHTML = `
             <div class="empty-state">
-                <div class="empty-state-title">未检索到历史航警落区</div>
-                <div class="empty-state-sub">可尝试调整上方日期或切换至其他飞行情报区</div>
+                <div class="empty-state-title">未检索到历史航警</div>
             </div>
         `;
         return;
@@ -514,7 +489,7 @@ function renderArchiveList() {
 
     let html = `
         <div class="filter-bar-row" style="margin-bottom:2px;">
-            <span class="field-hint mono-num">共 ${Object.keys(classify).length} 组 · ${count} 片归档落区</span>
+            <span class="field-hint mono-num">共 ${Object.keys(classify).length} 组 · ${count} 条历史航警</span>
             <div class="batch-eye-group">
                 <button type="button" class="mini-action-btn" onclick="showAllArchiveNotams()">全显</button>
                 <button type="button" class="mini-action-btn" onclick="hideAllArchiveNotams()">全隐</button>
@@ -530,28 +505,26 @@ function renderArchiveList() {
             .map(idx => {
                 const poly = polygonArchive[idx];
                 const meta = poly?._hudMeta;
+                const timeStr = archiveDict.TIME[idx] || '';
                 return {
                     idx,
                     code: archiveDict.CODE[idx],
-                    timeStr: archiveDict.TIME[idx] || '',
-                    altitude: archiveDict.ALTITUDE?.[idx] || '0',
+                    timeStr,
+                    windows: AeroGeo.parseUtcWindows(timeStr),
                     fir: meta?.fir || '',
-                    areaKm2: meta?.areaKm2 || 0,
-                    lengthKm: meta?.lengthKm || 0,
-                    widthKm: meta?.widthKm || 0,
-                    envelopeLabel: meta?.envelopeLabel || `${meta?.lengthKm || 0}×${meta?.widthKm || 0}km`,
                     visible: archiveVisibleState[idx] !== false,
                 };
             });
         if (!zones.length) continue;
 
         const headline = formatWindowTitle(zones);
-        const windows = AeroGeo.parseUtcWindows(zones[0].timeStr);
-        const winText = windows[0] ? `${windows[0].bjtCompact}` : zones[0].timeStr;
+        const groupWin = AeroGeo.computeGroupWindow(zones);
+        const winText = groupWin.summaryText !== '时间待定' ? groupWin.summaryText : (zones[0].timeStr || '未标注时间');
 
         const rowsHtml = zones
             .map(z => {
-                const altShort = !z.altitude || z.altitude === '0' ? '0 ~ INF m' : z.altitude.replace('米', 'm');
+                const zoneTime = formatZoneTimeLine(z.windows, z.timeStr);
+                const firBadge = z.fir ? `<span class="fir-tag mono-num">飞航情报区 ${escapeHtmlSafe(z.fir)}</span>` : '';
                 return `
                 <div class="zone-row ${z.visible ? '' : 'is-hidden'}" data-arch-idx="${z.idx}"
                     onmouseenter="hoverHighlightArchiveNotam(${z.idx})"
@@ -560,16 +533,10 @@ function renderArchiveList() {
                     <div class="zone-main">
                         <div class="zone-top-line">
                             <span class="zone-code mono-num">${escapeHtmlSafe(z.code)}</span>
-                            <span class="src-pill src-archive">历史归档</span>
-                            ${z.fir ? `<span class="fir-tag mono-num">${escapeHtmlSafe(z.fir)}</span>` : ''}
+                            <span class="src-pill src-archive">历史航警</span>
+                            ${firBadge}
                         </div>
-                        <div class="zone-metrics-line mono-num">
-                            <span>${escapeHtmlSafe(altShort)}</span>
-                            <span class="metric-sep">·</span>
-                            <span>${AeroGeo.formatArea(z.areaKm2)}</span>
-                            <span class="metric-sep">·</span>
-                            <span>${escapeHtmlSafe(z.envelopeLabel)}</span>
-                        </div>
+                        <div class="zone-metrics-line mono-num">${escapeHtmlSafe(zoneTime)}</div>
                     </div>
                     <div class="zone-actions">
                         <button type="button" class="row-icon-btn" title="复制原始航警" onclick="event.stopPropagation(); copyArchiveRaw(${z.idx})">
@@ -593,7 +560,6 @@ function renderArchiveList() {
                         </label>
                         <span class="cluster-title">${escapeHtmlSafe(headline)}</span>
                     </div>
-                    <span class="win-badge win-expired mono-num">归档</span>
                 </div>
                 <div class="cluster-window-bar">
                     <span class="cluster-time-text mono-num">${escapeHtmlSafe(winText)}</span>
@@ -657,9 +623,7 @@ function locateToArchiveNotam(index, openPopup = false) {
         renderArchiveList();
     }
     if (window.GlobeView && window.GlobeView.isActive()) {
-        window.GlobeView.diveTo2DBounds(poly.getBounds(), { padding: [80, 80], maxZoom: 7, duration: 0.65 }, () => {
-            if (openPopup && map.hasLayer(poly)) poly.openPopup();
-        });
+        window.GlobeView.focusPolygon(poly, openPopup);
         return;
     }
     map.flyToBounds(poly.getBounds(), { padding: [80, 80], maxZoom: 7, duration: 0.65 });
@@ -704,7 +668,6 @@ function clearArchiveNotams(silent = false) {
                 container.innerHTML = `
                     <div class="empty-state">
                         <div class="empty-state-title">尚未加载历史航警</div>
-                        <div class="empty-state-sub">选择上方日期与情报区，回溯已归档火箭残骸落区</div>
                     </div>
                 `;
             }

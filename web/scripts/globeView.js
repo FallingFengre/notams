@@ -1,7 +1,6 @@
 // ==========================================================================
-// NOTAMS · Google Earth-Style Interactive 3D Tactical Globe View (Offline)
-// WebGL Analytical Ray-Sphere + Rayleigh Halo + Retina Vector Tactical HUD
-// 100% Local Assets (Natural Earth 1:50m TopoJSON + NASA Blue Marble 2K)
+// NOTAMS · Interactive 3D Globe View (Gaode Web Mercator Tiles + Offline Fallback)
+// WebGL Analytical Ray-Sphere + Rayleigh Halo + Retina Vector HUD
 // ==========================================================================
 
 (function () {
@@ -9,9 +8,11 @@
     const RAD2DEG = 180 / Math.PI;
 
     const GLOBE_MIN_ZOOM = 1.65;
-    const GLOBE_MAX_ZOOM = 4.35;
-    const HANDOFF_TO_2D_ZOOM = 4.2;
-    const ENTER_FROM_2D_ZOOM = 3.2;
+    const GLOBE_MAX_ZOOM = 6.2;
+    const BASE_TILE_ZOOM = 3; // Gaode minNativeZoom = 3 (8x8 = 2048x2048 global Mercator atlas)
+    const MAX_DETAIL_TILE_ZOOM = 7;
+    const MAX_TILE_CONCURRENCY = 16;
+    const MAX_TILE_CACHE_ENTRIES = 520;
 
     // Curated Chinese geographic & oceanic orientation labels on the 3D sphere
     const GEO_LABELS = [
@@ -56,8 +57,10 @@
     let currentOffsetX = 0;
     let targetOffsetX = 0;
 
-    // Inertia drag state
+    // Inertia drag & touch pinch-zoom state
     let pointerDownInfo = null;
+    const activeTouchPointers = new Map();
+    let pinchLastDist = 0;
     let velLat = 0;
     let velLng = 0;
     let lastMoveTs = 0;
@@ -68,11 +71,10 @@
     let renderQueued = false;
     let wheelCooldownUntil = 0;
 
-    // Vector & Texture Assets
+    // Vector & Texture Assets (physical coastlines & Blue Marble used strictly as polar / offline fallback)
     let assetsLoaded = false;
     let assetsLoading = false;
-    let coastlineArcs3D = []; // Array of Float32Array [ex, ey, ez, ...]
-    let borderArcs3D = [];    // Array of Float32Array [ex, ey, ez, ...]
+    let coastlineArcs3D = []; // Physical coastlines only (never Natural Earth political borders)
     let landRingsLonLat = []; // Array of Array<[lon, lat]> for offscreen land mask & 2D fallback
     let satImage = null;
     let satImageReady = false;
@@ -84,11 +86,71 @@
     let glUniforms = {};
     let glLandTex = null;
     let glSatTex = null;
+    let glBaseTex = null;
+    let glDetailTex = null;
     let glQuadBuf = null;
+    let glMaxPatchTiles = 14; // refined from gl.MAX_TEXTURE_SIZE during initWebGL
 
-    // Cached hatch patterns & interactive hit targets
+    // Gaode Web Mercator Tile Streaming State (Base z=3 Global Atlas + Dynamic LOD Detail Patch)
+    const tileCache = new Map(); // key: `${kind}/${z}/${x}/${y}` -> { status: 'loading'|'loaded'|'error', img, annoImg, canvas }
+    const tileQueue = [];
+    const tileQueueSet = new Set();
+    let activeTileFetches = 0;
+
+    function createBaseAtlas() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256 * (1 << BASE_TILE_ZOOM);
+        canvas.height = 256 * (1 << BASE_TILE_ZOOM);
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return {
+            canvas,
+            ctx,
+            dirty: false,
+            loadedCount: 0,
+            requested: false,
+        };
+    }
+
+    const baseAtlases = {
+        vec: null,
+        sat: null,
+    };
+    let uploadedBaseKind = null;
+
+    const detailAtlas = {
+        canvas: null,
+        ctx: null,
+        kind: null,
+        z: 0,
+        x0: 0,
+        y0: 0,
+        cols: 8,
+        rows: 8,
+        dirty: false,
+        loadedCount: 0,
+    };
+
+    // Cached hatch patterns, site icon images & interactive hit targets
     const hatchCache = new Map();
+    const siteIconCache = new Map();
     let frameHitZones = [];
+
+    function getSiteIconImage(url) {
+        if (!url) return null;
+        let entry = siteIconCache.get(url);
+        if (!entry) {
+            const img = new Image();
+            entry = { img, ready: false };
+            img.onload = () => {
+                entry.ready = true;
+                requestRender();
+            };
+            img.src = url;
+            siteIconCache.set(url, entry);
+        }
+        return entry.ready ? entry.img : null;
+    }
     let frameHitSites = [];
     let hoveredTarget = null; // { type: 'live'|'archive'|'manual'|'site', idx, id, clusterId }
     let externalHighlight = null; // { kind: 'zone'|'cluster'|'archive'|'manual', idx, id, clusterId }
@@ -197,32 +259,6 @@
 
         collectLandGeom(topo.objects?.land);
 
-        const borderIdxSet = new Set();
-        function collectCountryArcs(geom) {
-            if (!geom) return;
-            if (geom.type === 'GeometryCollection') {
-                (geom.geometries || []).forEach(collectCountryArcs);
-            } else if (geom.type === 'Polygon') {
-                (geom.arcs || []).forEach(ringArcs => {
-                    ringArcs.forEach(a => {
-                        const absIdx = a >= 0 ? a : ~a;
-                        if (!coastlineIdxSet.has(absIdx)) borderIdxSet.add(absIdx);
-                    });
-                });
-            } else if (geom.type === 'MultiPolygon') {
-                (geom.arcs || []).forEach(polyArcs => {
-                    polyArcs.forEach(ringArcs => {
-                        ringArcs.forEach(a => {
-                            const absIdx = a >= 0 ? a : ~a;
-                            if (!coastlineIdxSet.has(absIdx)) borderIdxSet.add(absIdx);
-                        });
-                    });
-                });
-            }
-        }
-
-        collectCountryArcs(topo.objects?.countries);
-
         function arcToFloat32(lonLatArr) {
             // Subdivide long segments (> 2.5 deg) so coastlines curve smoothly on the sphere
             const dense = [];
@@ -246,7 +282,6 @@
         }
 
         coastlineArcs3D = Array.from(coastlineIdxSet).map(idx => arcToFloat32(decodedArcs[idx]));
-        borderArcs3D = Array.from(borderIdxSet).map(idx => arcToFloat32(decodedArcs[idx]));
         landRingsLonLat = rings;
 
         // Build 4096x2048 equirectangular land mask canvas for WebGL shader
@@ -348,8 +383,32 @@
             uniform int u_mode;
             uniform float u_landReady;
             uniform float u_satReady;
+            uniform float u_baseReady;
+            uniform vec4 u_detailRect;
+            uniform vec2 u_detailSpan;
             uniform sampler2D u_landMask;
             uniform sampler2D u_satTex;
+            uniform sampler2D u_baseTex;
+            uniform sampler2D u_detailTex;
+
+            vec3 applyDarkVectorFilter(vec3 c) {
+                // Match 2D dark vector CSS filter: invert(100%) hue-rotate(192deg) saturate(135%) brightness(86%) contrast(106%)
+                c = 1.0 - c;
+                float a = 192.0 * 0.0174532925;
+                float cs = cos(a);
+                float sn = sin(a);
+                mat3 hueMat = mat3(
+                    0.213 + cs * 0.787 - sn * 0.213, 0.213 - cs * 0.213 + sn * 0.143, 0.213 - cs * 0.213 - sn * 0.787,
+                    0.715 - cs * 0.715 - sn * 0.715, 0.715 + cs * 0.285 + sn * 0.140, 0.715 - cs * 0.715 + sn * 0.715,
+                    0.072 - cs * 0.072 + sn * 0.928, 0.072 - cs * 0.072 - sn * 0.283, 0.072 + cs * 0.928 + sn * 0.072
+                );
+                c = hueMat * c;
+                float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                c = mix(vec3(luma), c, 1.25);
+                c *= 0.92;
+                c = (c - 0.5) * 1.04 + 0.5;
+                return clamp(c, 0.035, 1.0);
+            }
 
             float hash21(vec2 p) {
                 p = fract(p * vec2(234.34, 435.345));
@@ -386,14 +445,12 @@
             }
 
             vec3 atmosphereHalo(float dist, int mode) {
-                if (mode == 1) {
-                    float h1 = exp(-dist * 14.0) * 0.30;
-                    float h2 = exp(-dist * 38.0) * 0.22;
-                    return vec3(0.18, 0.58, 0.92) * h1 + vec3(0.45, 0.76, 0.98) * h2;
-                }
                 float h1 = exp(-dist * 12.5) * 0.56;
                 float h2 = exp(-dist * 36.0) * 0.48;
                 float h3 = exp(-dist * 90.0) * 0.35;
+                if (mode == 1) {
+                    return vec3(0.18, 0.56, 0.96) * h1 + vec3(0.42, 0.78, 1.0) * h2 + vec3(0.74, 0.92, 1.0) * h3;
+                }
                 if (mode == 2) {
                     return vec3(0.14, 0.50, 0.96) * h1 + vec3(0.36, 0.74, 1.0) * h2 + vec3(0.68, 0.90, 1.0) * h3;
                 }
@@ -429,35 +486,80 @@
                 float spec = pow(max(0.0, dot(Nc, H)), 26.0) * (1.0 - land);
                 float fresnel = pow(1.0 - zc, 3.1);
 
+                // Compute polar / offline fallback shading first
+                vec3 fallbackCol;
                 if (u_mode == 1) {
-                    // Light Vector Basemap Sphere
                     vec3 ocean = mix(vec3(0.60, 0.81, 0.96), vec3(0.78, 0.90, 0.99), 0.35 + 0.65 * diff);
                     vec3 cont = mix(vec3(0.925, 0.945, 0.968), vec3(0.985, 0.990, 0.996), 0.38 + 0.62 * diff);
-                    vec3 col = mix(ocean, cont, land);
-                    col += vec3(1.0) * spec * 0.14;
-                    col = mix(col, vec3(0.38, 0.72, 0.96), fresnel * 0.34);
-                    return col;
-                }
-
-                if (u_mode == 2) {
-                    // Satellite Blue Marble Sphere + Ocean Specular + Rayleigh Rim
+                    fallbackCol = mix(ocean, cont, land);
+                    fallbackCol += vec3(1.0) * spec * 0.14;
+                    fallbackCol = mix(fallbackCol, vec3(0.38, 0.72, 0.96), fresnel * 0.34);
+                } else if (u_mode == 2) {
                     vec3 sat = u_satReady > 0.5
                         ? texture2D(u_satTex, uv).rgb
                         : mix(vec3(0.04, 0.14, 0.30), vec3(0.14, 0.28, 0.16), land);
-                    // Subtle contrast & orbital sunlight balance (keep far side clearly readable)
-                    sat = pow(sat, vec3(0.95)) * (0.48 + 0.64 * diff);
-                    sat += vec3(0.84, 0.92, 1.0) * spec * 0.28;
-                    sat += vec3(0.18, 0.58, 1.0) * fresnel * 0.62;
-                    return sat;
+                    sat = pow(sat, vec3(0.95)) * (0.56 + 0.54 * diff);
+                    sat += vec3(0.84, 0.92, 1.0) * spec * 0.24;
+                    sat += vec3(0.18, 0.58, 1.0) * fresnel * 0.58;
+                    fallbackCol = sat;
+                } else {
+                    vec3 oceanDark = mix(vec3(0.022, 0.056, 0.118), vec3(0.042, 0.106, 0.204), 0.30 + 0.70 * diff);
+                    vec3 landDark = mix(vec3(0.054, 0.084, 0.142), vec3(0.084, 0.132, 0.214), 0.28 + 0.72 * diff);
+                    fallbackCol = mix(oceanDark, landDark, land);
+                    fallbackCol += vec3(0.14, 0.52, 0.82) * spec * 0.12;
+                    fallbackCol += vec3(0.14, 0.68, 0.98) * fresnel * 0.58;
                 }
 
-                // Dark Deep-Space Tactical Sphere (Default)
-                vec3 oceanDark = mix(vec3(0.018, 0.052, 0.114), vec3(0.036, 0.104, 0.208), 0.30 + 0.70 * diff);
-                vec3 landDark = mix(vec3(0.046, 0.078, 0.140), vec3(0.076, 0.128, 0.220), 0.28 + 0.72 * diff);
-                vec3 base = mix(oceanDark, landDark, land);
-                base += vec3(0.14, 0.52, 0.82) * spec * 0.14;
-                base += vec3(0.14, 0.68, 0.98) * fresnel * 0.64;
-                return base;
+                // Sample Gaode Web Mercator tiles (base z=3 global atlas + viewport LOD detail patch)
+                float absLat = abs(lat);
+                if (u_baseReady > 0.5) {
+                    float mercLat = clamp(lat, -1.4844222, 1.4844222);
+                    float mercY = 0.5 - log(tan(0.78539816 + mercLat * 0.5)) / 6.28318530718;
+                    vec2 mercUv = vec2(fract(lon / 6.28318530718 + 0.5), clamp(mercY, 0.002, 0.998));
+
+                    vec4 tileCol = vec4(0.0);
+                    vec4 b = texture2D(u_baseTex, mercUv);
+                    if (b.a > 0.05) {
+                        tileCol = vec4(b.rgb / b.a, smoothstep(0.55, 0.98, b.a));
+                    }
+
+                    if (u_detailRect.z > 0.5 && absLat < 1.482) {
+                        float fx = mercUv.x * u_detailRect.z;
+                        float fy = mercUv.y * u_detailRect.z;
+                        float dx = mod(fx - u_detailRect.x + u_detailRect.z, u_detailRect.z);
+                        float dy = fy - u_detailRect.y;
+                        if (dx > 0.015 && dx < u_detailSpan.x - 0.015 && dy > 0.015 && dy < u_detailSpan.y - 0.015) {
+                            vec4 d = texture2D(u_detailTex, vec2(dx / u_detailSpan.x, dy / u_detailSpan.y));
+                            if (d.a > 0.05) {
+                                vec3 dRgb = d.rgb / d.a;
+                                float dAlpha = smoothstep(0.65, 0.98, d.a);
+                                tileCol = vec4(mix(tileCol.rgb, dRgb, dAlpha), max(tileCol.a, dAlpha));
+                            }
+                        }
+                    }
+
+                    // For satellite mode, smoothly blend poles (>84.5 deg) into equirectangular Blue Marble;
+                    // for vector modes, clamp edge color cleanly across the polar cap so there is zero ring seam.
+                    float polarFade = u_mode == 2 ? (1.0 - smoothstep(1.468, 1.4844, absLat)) : 1.0;
+                    float blendAlpha = tileCol.a * polarFade;
+                    if (blendAlpha > 0.01) {
+                        vec3 mapCol;
+                        if (u_mode == 1) {
+                            mapCol = tileCol.rgb * (0.88 + 0.14 * diff);
+                            mapCol = mix(mapCol, vec3(0.38, 0.72, 0.96), fresnel * 0.26);
+                        } else if (u_mode == 2) {
+                            mapCol = tileCol.rgb * (0.76 + 0.30 * diff);
+                            mapCol += vec3(0.84, 0.92, 1.0) * spec * 0.20;
+                            mapCol += vec3(0.18, 0.58, 1.0) * fresnel * 0.54;
+                        } else {
+                            mapCol = applyDarkVectorFilter(tileCol.rgb);
+                            mapCol = mapCol * (0.88 + 0.16 * diff) + vec3(0.14, 0.68, 0.98) * fresnel * 0.48;
+                        }
+                        return mix(fallbackCol, clamp(mapCol, 0.0, 1.0), blendAlpha);
+                    }
+                }
+
+                return fallbackCol;
             }
 
             void main() {
@@ -466,19 +568,10 @@
                 float r2 = dot(dxy, dxy);
                 float r = sqrt(r2);
 
-                vec3 spaceBg;
-                if (u_mode == 1) {
-                    vec2 uv = (screenPos - u_centerPx) / max(u_res.y, 1.0);
-                    spaceBg = mix(vec3(0.915, 0.945, 0.980), vec3(0.845, 0.898, 0.958), clamp(length(uv) * 0.95, 0.0, 1.0));
-                } else {
-                    spaceBg = starfield(screenPos, u_camAngles);
-                }
+                vec3 spaceBg = starfield(screenPos, u_camAngles);
 
                 float haloDist = max(0.0, r - 1.0);
-                vec3 outerCol = spaceBg + atmosphereHalo(haloDist, u_mode);
-                if (u_mode == 1) {
-                    outerCol = clamp(outerCol, 0.0, 1.0);
-                }
+                vec3 outerCol = min(spaceBg + atmosphereHalo(haloDist, u_mode), vec3(1.0));
 
                 if (r >= 1.004) {
                     gl_FragColor = vec4(outerCol, 1.0);
@@ -539,17 +632,32 @@
             mode: gl.getUniformLocation(glProgram, 'u_mode'),
             landReady: gl.getUniformLocation(glProgram, 'u_landReady'),
             satReady: gl.getUniformLocation(glProgram, 'u_satReady'),
+            baseReady: gl.getUniformLocation(glProgram, 'u_baseReady'),
+            detailRect: gl.getUniformLocation(glProgram, 'u_detailRect'),
+            detailSpan: gl.getUniformLocation(glProgram, 'u_detailSpan'),
             landMask: gl.getUniformLocation(glProgram, 'u_landMask'),
             satTex: gl.getUniformLocation(glProgram, 'u_satTex'),
+            baseTex: gl.getUniformLocation(glProgram, 'u_baseTex'),
+            detailTex: gl.getUniformLocation(glProgram, 'u_detailTex'),
         };
 
-        // Initialize 1x1 placeholder textures so texture units 0 & 1 are always complete
+        const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+        glMaxPatchTiles = clamp(Math.floor(Math.min(maxTex, 4096) / 256), 8, 16);
+
+        // Initialize 1x1 placeholder textures so texture units 0..3 are always complete
         glLandTex = createPlaceholderTex(0, [0, 0, 0, 255]);
         glSatTex = createPlaceholderTex(1, [12, 34, 68, 255]);
+        glBaseTex = createPlaceholderTex(2, [0, 0, 0, 0]);
+        glDetailTex = createPlaceholderTex(3, [0, 0, 0, 0]);
         gl.uniform1i(glUniforms.landMask, 0);
         gl.uniform1i(glUniforms.satTex, 1);
+        gl.uniform1i(glUniforms.baseTex, 2);
+        gl.uniform1i(glUniforms.detailTex, 3);
         gl.uniform1f(glUniforms.landReady, 0.0);
         gl.uniform1f(glUniforms.satReady, 0.0);
+        gl.uniform1f(glUniforms.baseReady, 0.0);
+        gl.uniform4f(glUniforms.detailRect, 0.0, 0.0, 0.0, 0.0);
+        gl.uniform2f(glUniforms.detailSpan, 8.0, 8.0);
 
         return true;
     }
@@ -592,6 +700,419 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, satImage);
         gl.uniform1f(glUniforms.satReady, 1.0);
+    }
+
+    // =========================================================================
+    // Gaode Web Mercator Tile Streaming & WebGL Atlas Manager (Compliant Map)
+    // =========================================================================
+
+    function latLngToMercatorTile(latDeg, lngDeg, z) {
+        const n = 1 << z;
+        const x = (((lngDeg + 180) / 360) * n % n + n) % n;
+        const latRad = clamp(latDeg, -85.0511, 85.0511) * DEG2RAD;
+        const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+        return { x, y: clamp(y, 0, n - 1e-6), n };
+    }
+
+    function buildGaodeTileUrl(sourceKey, z, x, y) {
+        const src = typeof TILE_SOURCES !== 'undefined' ? TILE_SOURCES[sourceKey] : null;
+        if (!src || !src.url) return '';
+        const subs = (src.options && src.options.subdomains) || ['1', '2', '3', '4'];
+        const s = subs[((x + y) % subs.length + subs.length) % subs.length];
+        return src.url
+            .replace('{s}', s)
+            .replace('{x}', String(x))
+            .replace('{y}', String(y))
+            .replace('{z}', String(z));
+    }
+
+    function drawTileEntryToCtx(ctx, entry, px, py) {
+        if (!ctx || !entry || !entry.img) return false;
+        ctx.clearRect(px, py, 256, 256);
+        ctx.drawImage(entry.img, px, py, 256, 256);
+        if (entry.annoImg) {
+            ctx.drawImage(entry.annoImg, px, py, 256, 256);
+        }
+        return true;
+    }
+
+    function pruneTileCache() {
+        if (tileCache.size <= MAX_TILE_CACHE_ENTRIES) return;
+        for (const [key, entry] of tileCache) {
+            if (tileCache.size <= MAX_TILE_CACHE_ENTRIES - 40) break;
+            if (entry.z === BASE_TILE_ZOOM || entry.status === 'loading') continue;
+            tileCache.delete(key);
+        }
+    }
+
+    function onTileEntryUpdated(entry) {
+        const { kind, z, x, y } = entry;
+        if (z === BASE_TILE_ZOOM) {
+            const atlas = baseAtlases[kind];
+            if (atlas && drawTileEntryToCtx(atlas.ctx, entry, x * 256, y * 256)) {
+                if (!entry.countedInBase) {
+                    entry.countedInBase = true;
+                    atlas.loadedCount++;
+                }
+                atlas.dirty = true;
+                requestRender();
+            }
+        }
+        if (detailAtlas.canvas && detailAtlas.kind === kind && detailAtlas.z === z) {
+            const n = 1 << z;
+            const dx = ((x - detailAtlas.x0) % n + n) % n;
+            const dy = y - detailAtlas.y0;
+            if (dx >= 0 && dx < detailAtlas.cols && dy >= 0 && dy < detailAtlas.rows) {
+                if (drawTileEntryToCtx(detailAtlas.ctx, entry, dx * 256, dy * 256)) {
+                    detailAtlas.loadedCount = Math.max(detailAtlas.loadedCount, 1);
+                    detailAtlas.dirty = true;
+                    requestRender();
+                }
+            }
+        }
+    }
+
+    function loadSingleImage(url, onLoad, onError) {
+        if (!url) {
+            if (onError) onError();
+            return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.onload = () => onLoad(img);
+        img.onerror = () => {
+            if (onError) onError();
+        };
+        img.src = url;
+    }
+
+    function pumpTileQueue() {
+        while (activeTileFetches < MAX_TILE_CONCURRENCY && tileQueue.length > 0) {
+            const task = tileQueue.shift();
+            tileQueueSet.delete(task.key);
+            const existing = tileCache.get(task.key);
+            if (existing && (existing.status === 'loaded' || existing.status === 'loading')) continue;
+
+            const entry = {
+                key: task.key,
+                kind: task.kind,
+                z: task.z,
+                x: task.x,
+                y: task.y,
+                status: 'loading',
+                img: null,
+                annoImg: null,
+                countedInBase: false,
+            };
+            tileCache.set(task.key, entry);
+            pruneTileCache();
+            activeTileFetches++;
+
+            const primarySource = task.kind === 'sat' ? 'gaode_img' : 'gaode_vec';
+            const primaryUrl = buildGaodeTileUrl(primarySource, task.z, task.x, task.y);
+
+            let pending = task.kind === 'sat' ? 2 : 1;
+            const finishOne = () => {
+                pending--;
+                if (pending <= 0) {
+                    activeTileFetches = Math.max(0, activeTileFetches - 1);
+                    if (!entry.img) {
+                        entry.status = 'error';
+                    }
+                    pumpTileQueue();
+                }
+            };
+
+            loadSingleImage(
+                primaryUrl,
+                img => {
+                    entry.img = img;
+                    entry.status = 'loaded';
+                    onTileEntryUpdated(entry);
+                    finishOne();
+                },
+                () => {
+                    finishOne();
+                }
+            );
+
+            if (task.kind === 'sat') {
+                const annoUrl = buildGaodeTileUrl('gaode_img_anno', task.z, task.x, task.y);
+                loadSingleImage(
+                    annoUrl,
+                    annoImg => {
+                        entry.annoImg = annoImg;
+                        if (entry.img) {
+                            onTileEntryUpdated(entry);
+                        }
+                        finishOne();
+                    },
+                    () => {
+                        finishOne();
+                    }
+                );
+            }
+        }
+    }
+
+    function enqueueTile(kind, z, x, y, priority = 0) {
+        const n = 1 << z;
+        const wx = ((x % n) + n) % n;
+        if (y < 0 || y >= n) return;
+        const key = `${kind}/${z}/${wx}/${y}`;
+        const cached = tileCache.get(key);
+        if (cached && (cached.status === 'loaded' || cached.status === 'loading')) return;
+        if (tileQueueSet.has(key)) return;
+        tileQueueSet.add(key);
+        tileQueue.push({ key, kind, z, x: wx, y, priority });
+    }
+
+    function ensureBaseAtlasTiles(kind) {
+        let atlas = baseAtlases[kind];
+        if (!atlas) {
+            atlas = createBaseAtlas();
+            baseAtlases[kind] = atlas;
+        }
+        if (atlas.requested) return atlas;
+        atlas.requested = true;
+
+        const n = 1 << BASE_TILE_ZOOM;
+        const center = latLngToMercatorTile(camLat, camLng, BASE_TILE_ZOOM);
+        const list = [];
+        for (let y = 0; y < n; y++) {
+            for (let x = 0; x < n; x++) {
+                let dx = Math.abs(x + 0.5 - center.x);
+                if (dx > n / 2) dx = n - dx;
+                const dy = Math.abs(y + 0.5 - center.y);
+                list.push({ x, y, dist: Math.hypot(dx, dy) });
+            }
+        }
+        list.sort((a, b) => a.dist - b.dist);
+        for (const item of list) {
+            enqueueTile(kind, BASE_TILE_ZOOM, item.x, item.y, item.dist);
+        }
+        tileQueue.sort((a, b) => a.priority - b.priority);
+        pumpTileQueue();
+        return atlas;
+    }
+
+    function drawCachedParentTileFallback(ctx, kind, z, tx, ty, dstPx, dstPy) {
+        for (let pz = z - 1; pz >= BASE_TILE_ZOOM; pz--) {
+            const shift = z - pz;
+            const ptx = tx >> shift;
+            const pty = ty >> shift;
+            const parent = tileCache.get(`${kind}/${pz}/${ptx}/${pty}`);
+            if (parent && parent.status === 'loaded' && parent.img) {
+                const factor = 1 << shift;
+                const subW = 256 / factor;
+                const sx = (tx - (ptx << shift)) * subW;
+                const sy = (ty - (pty << shift)) * subW;
+                ctx.clearRect(dstPx, dstPy, 256, 256);
+                ctx.drawImage(parent.img, sx, sy, subW, subW, dstPx, dstPy, 256, 256);
+                if (parent.annoImg) {
+                    ctx.drawImage(parent.annoImg, sx, sy, subW, subW, dstPx, dstPy, 256, 256);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function computeVisibleTileSpan(cssW, cssH, cxCss, cyCss, radiusCss, z) {
+        const proj = makeCameraProjector(camLat, camLng, cxCss, cyCss, radiusCss);
+        const n = 1 << z;
+        const center = latLngToMercatorTile(camLat, camLng, z);
+        let minDx = 0;
+        let maxDx = 0;
+        let minY = center.y;
+        let maxY = center.y;
+
+        // Sample an 9x9 grid across the actual canvas viewport so corners & edges are always covered
+        const steps = 8;
+        for (let iy = 0; iy <= steps; iy++) {
+            const sy = (cssH * iy) / steps;
+            for (let ix = 0; ix <= steps; ix++) {
+                const sx = (cssW * ix) / steps;
+                const geo = proj.screenToLatLng(sx, sy);
+                if (!geo) continue;
+                const t = latLngToMercatorTile(geo.lat, geo.lng, z);
+                let dx = t.x - center.x;
+                if (dx > n / 2) dx -= n;
+                if (dx < -n / 2) dx += n;
+                if (dx < minDx) minDx = dx;
+                if (dx > maxDx) maxDx = dx;
+                if (t.y < minY) minY = t.y;
+                if (t.y > maxY) maxY = t.y;
+            }
+        }
+
+        const xStart = Math.floor(center.x + minDx) - 1;
+        const xEnd = Math.floor(center.x + maxDx) + 1;
+        const yStart = clamp(Math.floor(minY) - 1, 0, n - 1);
+        const yEnd = clamp(Math.floor(maxY) + 1, 0, n - 1);
+        return {
+            center,
+            xStart,
+            xEnd,
+            yStart,
+            yEnd,
+            spanX: Math.min(n, xEnd - xStart + 1),
+            spanY: Math.min(n, yEnd - yStart + 1),
+        };
+    }
+
+    function syncDetailPatch(kind, cssW, cssH, cxCss, cyCss, radiusCss, dpr) {
+        // Use capped effective DPR so HiDPI screens don't over-zoom into microscopic tiles & overflow the atlas
+        const effDpr = Math.min(dpr, 1.25);
+        const eqPx = 2 * Math.PI * radiusCss * effDpr;
+        let idealZ = clamp(Math.floor(Math.log2(Math.max(1, eqPx / 256)) + 0.35), BASE_TILE_ZOOM, MAX_DETAIL_TILE_ZOOM);
+
+        if (idealZ <= BASE_TILE_ZOOM) {
+            detailAtlas.z = 0;
+            return;
+        }
+
+        // Guarantee 100% of the visible screen viewport fits inside the detail atlas (no low-res seams at screen edges)
+        let vis = computeVisibleTileSpan(cssW, cssH, cxCss, cyCss, radiusCss, idealZ);
+        while (idealZ > BASE_TILE_ZOOM && (vis.spanX > glMaxPatchTiles || vis.spanY > glMaxPatchTiles)) {
+            idealZ--;
+            if (idealZ <= BASE_TILE_ZOOM) {
+                detailAtlas.z = 0;
+                return;
+            }
+            vis = computeVisibleTileSpan(cssW, cssH, cxCss, cyCss, radiusCss, idealZ);
+        }
+
+        const n = 1 << idealZ;
+        const desiredCols = clamp(vis.spanX + 2, 8, Math.min(n, glMaxPatchTiles));
+        const desiredRows = clamp(vis.spanY + 2, 8, Math.min(n, glMaxPatchTiles));
+
+        let needRebuild =
+            detailAtlas.kind !== kind ||
+            detailAtlas.z !== idealZ ||
+            !detailAtlas.canvas ||
+            detailAtlas.cols < vis.spanX ||
+            detailAtlas.rows < vis.spanY;
+
+        if (!needRebuild) {
+            // Rebuild only when the visible tile box gets close to or exits the current detail patch bounds
+            const relXStart = ((vis.xStart - detailAtlas.x0) % n + n) % n;
+            const relXEnd = ((vis.xEnd - detailAtlas.x0) % n + n) % n;
+            const xInside = relXStart < detailAtlas.cols && relXEnd < detailAtlas.cols && relXStart <= relXEnd;
+            const yInside = vis.yStart >= detailAtlas.y0 && vis.yEnd < detailAtlas.y0 + detailAtlas.rows;
+            if (!xInside || !yInside) {
+                needRebuild = true;
+            }
+        }
+
+        if (needRebuild) {
+            const cols = desiredCols;
+            const rows = desiredRows;
+            if (!detailAtlas.canvas) {
+                detailAtlas.canvas = document.createElement('canvas');
+                detailAtlas.ctx = detailAtlas.canvas.getContext('2d');
+            }
+            if (detailAtlas.canvas.width !== cols * 256 || detailAtlas.canvas.height !== rows * 256) {
+                detailAtlas.canvas.width = cols * 256;
+                detailAtlas.canvas.height = rows * 256;
+            }
+            const midX = (vis.xStart + vis.xEnd + 1) * 0.5;
+            const midY = (vis.yStart + vis.yEnd + 1) * 0.5;
+            const x0 = ((Math.floor(midX - cols * 0.5) % n) + n) % n;
+            const y0 = clamp(Math.floor(midY - rows * 0.5), 0, Math.max(0, n - rows));
+
+            detailAtlas.kind = kind;
+            detailAtlas.z = idealZ;
+            detailAtlas.x0 = x0;
+            detailAtlas.y0 = y0;
+            detailAtlas.cols = cols;
+            detailAtlas.rows = rows;
+            detailAtlas.ctx.clearRect(0, 0, detailAtlas.canvas.width, detailAtlas.canvas.height);
+
+            let count = 0;
+            const pending = [];
+            for (let dy = 0; dy < rows; dy++) {
+                const ty = y0 + dy;
+                for (let dx = 0; dx < cols; dx++) {
+                    const tx = (x0 + dx) % n;
+                    const key = `${kind}/${idealZ}/${tx}/${ty}`;
+                    const cached = tileCache.get(key);
+                    if (cached && cached.status === 'loaded' && cached.img) {
+                        drawTileEntryToCtx(detailAtlas.ctx, cached, dx * 256, dy * 256);
+                        count++;
+                    } else {
+                        // Pre-fill unloaded slot with upscaled parent tile (z-1..z=3) so zooming has zero abrupt drop
+                        if (drawCachedParentTileFallback(detailAtlas.ctx, kind, idealZ, tx, ty, dx * 256, dy * 256)) {
+                            count++;
+                        }
+                        let ddx = Math.abs(tx + 0.5 - vis.center.x);
+                        if (ddx > n / 2) ddx = n - ddx;
+                        const ddy = Math.abs(ty + 0.5 - vis.center.y);
+                        const dist = Math.hypot(ddx, ddy);
+                        // Fetch every tile covering the visible viewport (no artificial radius cutoff)
+                        pending.push({ tx, ty, dist });
+                    }
+                }
+            }
+            detailAtlas.loadedCount = count;
+            detailAtlas.dirty = true;
+
+            pending.sort((a, b) => a.dist - b.dist);
+            for (const item of pending) {
+                enqueueTile(kind, idealZ, item.tx, item.ty, item.dist * 0.5);
+            }
+            tileQueue.sort((a, b) => a.priority - b.priority);
+            pumpTileQueue();
+        }
+    }
+
+    function uploadGaodeAtlasesToWebGL(kind) {
+        if (!gl || !glProgram) return false;
+        const baseAtlas = baseAtlases[kind];
+        let baseReady = false;
+        if (baseAtlas && baseAtlas.loadedCount > 0) {
+            baseReady = true;
+            if (uploadedBaseKind !== kind || baseAtlas.dirty) {
+                gl.activeTexture(gl.TEXTURE2);
+                gl.bindTexture(gl.TEXTURE_2D, glBaseTex);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, baseAtlas.canvas);
+                if (baseAtlas.loadedCount >= (1 << (BASE_TILE_ZOOM * 2))) {
+                    gl.generateMipmap(gl.TEXTURE_2D);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+                } else {
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                }
+                uploadedBaseKind = kind;
+                baseAtlas.dirty = false;
+            }
+        }
+        gl.uniform1f(glUniforms.baseReady, baseReady ? 1.0 : 0.0);
+
+        if (detailAtlas.canvas && detailAtlas.kind === kind && detailAtlas.z > BASE_TILE_ZOOM && detailAtlas.loadedCount > 0) {
+            if (detailAtlas.dirty) {
+                gl.activeTexture(gl.TEXTURE3);
+                gl.bindTexture(gl.TEXTURE_2D, glDetailTex);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, detailAtlas.canvas);
+                detailAtlas.dirty = false;
+            }
+            gl.uniform4f(glUniforms.detailRect, detailAtlas.x0, detailAtlas.y0, 1 << detailAtlas.z, detailAtlas.cols);
+            gl.uniform2f(glUniforms.detailSpan, detailAtlas.cols, detailAtlas.rows);
+        } else {
+            gl.uniform4f(glUniforms.detailRect, 0.0, 0.0, 0.0, 0.0);
+            gl.uniform2f(glUniforms.detailSpan, 8.0, 8.0);
+        }
+
+        return baseReady;
     }
 
     // =========================================================================
@@ -956,27 +1477,14 @@
 
     function drawFallbackSphere2D(ctx, proj, w, h, dpr, mode) {
         ctx.save();
-        if (mode === 'light') {
-            const bgGrad = ctx.createRadialGradient(proj.cx, proj.cy, proj.radius * 0.2, proj.cx, proj.cy, Math.max(w, h) * 0.75);
-            bgGrad.addColorStop(0, '#eaf1f9');
-            bgGrad.addColorStop(1, '#d5e3f3');
-            ctx.fillStyle = bgGrad;
-            ctx.fillRect(0, 0, w, h);
-        } else {
-            ctx.fillStyle = '#040914';
-            ctx.fillRect(0, 0, w, h);
-        }
+        ctx.fillStyle = '#040914';
+        ctx.fillRect(0, 0, w, h);
 
         // Atmosphere outer halo
         const halo = ctx.createRadialGradient(proj.cx, proj.cy, proj.radius * 0.96, proj.cx, proj.cy, proj.radius * 1.18);
-        if (mode === 'light') {
-            halo.addColorStop(0, 'rgba(56, 189, 248, 0.32)');
-            halo.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        } else {
-            halo.addColorStop(0, 'rgba(34, 211, 238, 0.55)');
-            halo.addColorStop(0.45, 'rgba(14, 116, 204, 0.22)');
-            halo.addColorStop(1, 'rgba(14, 116, 204, 0)');
-        }
+        halo.addColorStop(0, 'rgba(34, 211, 238, 0.55)');
+        halo.addColorStop(0.45, 'rgba(14, 116, 204, 0.22)');
+        halo.addColorStop(1, 'rgba(14, 116, 204, 0)');
         ctx.fillStyle = halo;
         ctx.beginPath();
         ctx.arc(proj.cx, proj.cy, proj.radius * 1.18, 0, Math.PI * 2);
@@ -1029,15 +1537,20 @@
         const modeStr = currentBasemapMode || 'dark';
         const modeInt = modeStr === 'light' ? 1 : modeStr === 'satellite' ? 2 : 0;
 
-        // 1. Render WebGL analytical sphere + stars + atmosphere
+        // 1. Render WebGL analytical sphere + stars + atmosphere + Gaode Web Mercator tiles
+        const tileKind = modeStr === 'satellite' ? 'sat' : 'vec';
         let webglDrawn = false;
+        let gaodeActive = false;
         if (gl && glProgram && targetGlCanvas === glCanvas) {
+            ensureBaseAtlasTiles(tileKind);
+            syncDetailPatch(tileKind, cssW, cssH, cxCss, cyCss, radiusCss, dpr);
             if (glCanvas.width !== pixW || glCanvas.height !== pixH) {
                 glCanvas.width = pixW;
                 glCanvas.height = pixH;
             }
             gl.viewport(0, 0, pixW, pixH);
             gl.useProgram(glProgram);
+            gaodeActive = uploadGaodeAtlasesToWebGL(tileKind);
             gl.uniform2f(glUniforms.res, pixW, pixH);
             gl.uniform2f(glUniforms.centerPx, cx, cy);
             gl.uniform1f(glUniforms.radius, radius);
@@ -1076,10 +1589,10 @@
         }
         ctx.strokeStyle =
             modeStr === 'light'
-                ? 'rgba(2, 132, 199, 0.13)'
+                ? (gaodeActive ? 'rgba(2, 132, 199, 0.09)' : 'rgba(2, 132, 199, 0.13)')
                 : modeStr === 'satellite'
-                    ? 'rgba(226, 232, 240, 0.09)'
-                    : 'rgba(56, 189, 248, 0.11)';
+                    ? 'rgba(226, 232, 240, 0.08)'
+                    : (gaodeActive ? 'rgba(56, 189, 248, 0.08)' : 'rgba(56, 189, 248, 0.11)');
         ctx.lineWidth = 0.85 * dpr;
         ctx.stroke();
 
@@ -1090,30 +1603,15 @@
         }
         ctx.strokeStyle =
             modeStr === 'light'
-                ? 'rgba(2, 132, 199, 0.28)'
+                ? (gaodeActive ? 'rgba(2, 132, 199, 0.18)' : 'rgba(2, 132, 199, 0.28)')
                 : modeStr === 'satellite'
-                    ? 'rgba(125, 211, 252, 0.24)'
-                    : 'rgba(34, 211, 238, 0.25)';
-        ctx.lineWidth = 1.15 * dpr;
+                    ? 'rgba(125, 211, 252, 0.18)'
+                    : (gaodeActive ? 'rgba(34, 211, 238, 0.18)' : 'rgba(34, 211, 238, 0.25)');
+        ctx.lineWidth = 1.1 * dpr;
         ctx.stroke();
 
-        // 4. Country Borders & Continental Coastlines (1:50m Vector)
-        if (borderArcs3D.length > 0) {
-            ctx.beginPath();
-            for (let i = 0; i < borderArcs3D.length; i++) {
-                stroke3DPolyline(ctx, borderArcs3D[i], proj);
-            }
-            ctx.strokeStyle =
-                modeStr === 'light'
-                    ? 'rgba(100, 116, 139, 0.42)'
-                    : modeStr === 'satellite'
-                        ? 'rgba(226, 232, 240, 0.24)'
-                        : 'rgba(148, 163, 184, 0.26)';
-            ctx.lineWidth = 0.8 * dpr;
-            ctx.stroke();
-        }
-
-        if (coastlineArcs3D.length > 0) {
+        // 4. Offline-only physical coastlines fallback (NEVER draw Natural Earth political borders)
+        if (!gaodeActive && coastlineArcs3D.length > 0) {
             ctx.beginPath();
             for (let i = 0; i < coastlineArcs3D.length; i++) {
                 stroke3DPolyline(ctx, coastlineArcs3D[i], proj);
@@ -1142,53 +1640,55 @@
         ctx.stroke();
         ctx.restore();
 
-        // 5. Chinese Geopolitical & Ocean Reference Labels
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        for (const lbl of GEO_LABELS) {
-            if (camZoom < lbl.minZoom) continue;
-            const p = proj.latLngToScreen(lbl.lat, lbl.lng);
-            if (p.zc <= 0.24) continue;
-            const fade = clamp((p.zc - 0.24) / 0.32, 0, 1);
+        // 5. Fallback reference labels (only when Gaode tiles are unavailable / offline)
+        if (!gaodeActive) {
+            ctx.save();
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            for (const lbl of GEO_LABELS) {
+                if (camZoom < lbl.minZoom) continue;
+                const p = proj.latLngToScreen(lbl.lat, lbl.lng);
+                if (p.zc <= 0.24) continue;
+                const fade = clamp((p.zc - 0.24) / 0.32, 0, 1);
 
-            if (lbl.kind === 'ocean' || lbl.kind === 'sea') {
-                const fSize = (lbl.kind === 'ocean' ? 11.5 : 10.2) * dpr;
-                ctx.font = `500 ${fSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
-                ctx.fillStyle =
-                    modeStr === 'light'
-                        ? `rgba(3, 105, 161, ${(0.45 * fade).toFixed(2)})`
-                        : `rgba(125, 211, 252, ${(0.34 * fade).toFixed(2)})`;
-                ctx.fillText(lbl.name, p.x, p.y);
-            } else if (lbl.kind === 'fir') {
-                const fSize = 10 * dpr;
-                ctx.font = `600 ${fSize}px ui-monospace, "SF Mono", "PingFang SC", sans-serif`;
-                ctx.fillStyle =
-                    modeStr === 'light'
-                        ? `rgba(15, 23, 42, ${(0.58 * fade).toFixed(2)})`
-                        : `rgba(186, 230, 253, ${(0.58 * fade).toFixed(2)})`;
-                if (modeStr !== 'light') {
-                    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-                    ctx.shadowBlur = 4 * dpr;
+                if (lbl.kind === 'ocean' || lbl.kind === 'sea') {
+                    const fSize = (lbl.kind === 'ocean' ? 11.5 : 10.2) * dpr;
+                    ctx.font = `500 ${fSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+                    ctx.fillStyle =
+                        modeStr === 'light'
+                            ? `rgba(3, 105, 161, ${(0.45 * fade).toFixed(2)})`
+                            : `rgba(125, 211, 252, ${(0.34 * fade).toFixed(2)})`;
+                    ctx.fillText(lbl.name, p.x, p.y);
+                } else if (lbl.kind === 'fir') {
+                    const fSize = 10 * dpr;
+                    ctx.font = `600 ${fSize}px ui-monospace, "SF Mono", "PingFang SC", sans-serif`;
+                    ctx.fillStyle =
+                        modeStr === 'light'
+                            ? `rgba(15, 23, 42, ${(0.58 * fade).toFixed(2)})`
+                            : `rgba(186, 230, 253, ${(0.58 * fade).toFixed(2)})`;
+                    if (modeStr !== 'light') {
+                        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+                        ctx.shadowBlur = 4 * dpr;
+                    }
+                    ctx.fillText(lbl.name, p.x, p.y);
+                    ctx.shadowBlur = 0;
+                } else {
+                    const fSize = 11.5 * dpr;
+                    ctx.font = `600 ${fSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+                    ctx.fillStyle =
+                        modeStr === 'light'
+                            ? `rgba(30, 41, 59, ${(0.66 * fade).toFixed(2)})`
+                            : `rgba(226, 232, 240, ${(0.58 * fade).toFixed(2)})`;
+                    if (modeStr !== 'light') {
+                        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+                        ctx.shadowBlur = 4 * dpr;
+                    }
+                    ctx.fillText(lbl.name, p.x, p.y);
+                    ctx.shadowBlur = 0;
                 }
-                ctx.fillText(lbl.name, p.x, p.y);
-                ctx.shadowBlur = 0;
-            } else {
-                const fSize = 11.5 * dpr;
-                ctx.font = `600 ${fSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
-                ctx.fillStyle =
-                    modeStr === 'light'
-                        ? `rgba(30, 41, 59, ${(0.66 * fade).toFixed(2)})`
-                        : `rgba(226, 232, 240, ${(0.58 * fade).toFixed(2)})`;
-                if (modeStr !== 'light') {
-                    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-                    ctx.shadowBlur = 4 * dpr;
-                }
-                ctx.fillText(lbl.name, p.x, p.y);
-                ctx.shadowBlur = 0;
             }
+            ctx.restore();
         }
-        ctx.restore();
 
         // 6. Tactical Drop Zones (Spherical Back-Face Culled + Hatch + Compact Beacons)
         const visibleZones = collectVisibleGlobeZones();
@@ -1291,123 +1791,84 @@
             }
         }
 
-        // 7. Independent launch and recovery landmarks
+        // 7. Launch sites and recovery landing zones (using original icons centered on target)
         const sitesToDraw = [];
-        if (sitesVisible) {
-            LAUNCH_SITES_DATA.forEach(s => {
-                if (s.id === 'wc' || s.id === 'hncs') return;
+        LAUNCH_SITES_DATA.forEach(s => {
+            if (s.id === 'wc' || s.id === 'hncs') return;
+            sitesToDraw.push({
+                id: s.id,
+                lat: s.lat,
+                lng: s.lng,
+                icon: s.icon || '/statics/launch.png',
+                size: 22,
+                data: s,
+                isLanding: false,
+            });
+        });
+        const wc = LAUNCH_SITES_DATA.find(s => s.id === 'wc');
+        const hncs = LAUNCH_SITES_DATA.find(s => s.id === 'hncs');
+        if (wc && hncs) {
+            sitesToDraw.push({
+                id: 'hainan_merged',
+                lat: (wc.lat + hncs.lat) / 2,
+                lng: (wc.lng + hncs.lng) / 2,
+                icon: '/statics/launch.png',
+                size: 22,
+                data: wc,
+                mergedHainan: { wc, hncs },
+                isLanding: false,
+            });
+        }
+        if (camZoom >= 3.0) {
+            LANDING_ZONES_DATA.forEach(lz => {
                 sitesToDraw.push({
-                    id: s.id,
-                    label: s.shortName,
-                    lat: s.lat,
-                    lng: s.lng,
-                    kind: s.seaPort ? 'seaport' : 'launch',
-                    data: s,
-                    isLanding: false,
+                    id: lz.id,
+                    lat: lz.lat,
+                    lng: lz.lng,
+                    icon: lz.icon || '/statics/land1.png',
+                    size: 20,
+                    data: lz,
+                    isLanding: true,
                 });
             });
-            const wc = LAUNCH_SITES_DATA.find(s => s.id === 'wc');
-            const hncs = LAUNCH_SITES_DATA.find(s => s.id === 'hncs');
-            if (wc && hncs) {
-                sitesToDraw.push({
-                    id: 'hainan_merged',
-                    label: '文昌发射场群',
-                    lat: (wc.lat + hncs.lat) / 2,
-                    lng: (wc.lng + hncs.lng) / 2,
-                    kind: 'launch',
-                    data: wc,
-                    mergedHainan: { wc, hncs },
-                    isLanding: false,
-                });
-            }
-            if (camZoom >= 3.35) {
-                LANDING_ZONES_DATA.forEach(lz => {
-                    sitesToDraw.push({
-                        id: lz.id,
-                        label: lz.shortName,
-                        lat: lz.lat,
-                        lng: lz.lng,
-                        kind: 'landing',
-                        data: lz,
-                        isLanding: true,
-                    });
-                });
-            }
         }
 
         const hitSites = [];
-        if (sitesVisible) {
-            for (const site of sitesToDraw) {
-                const sp = proj.latLngToScreen(site.lat, site.lng);
-                if (sp.zc <= 0.06) continue;
-                const alpha = clamp((sp.zc - 0.06) / 0.18, 0.25, 1.0);
-                const isHov = hoveredTarget?.type === 'site' && hoveredTarget.id === site.id;
-                const accent = site.kind === 'landing' ? '#34d399' : site.kind === 'seaport' ? '#38bdf8' : '#22d3ee';
-                const pinR = (isHov ? 11.5 : 9.8) * dpr;
+        for (const site of sitesToDraw) {
+            const sp = proj.latLngToScreen(site.lat, site.lng);
+            if (sp.zc <= 0.06) continue;
+            const alpha = clamp((sp.zc - 0.06) / 0.18, 0.25, 1.0);
+            const isHov = hoveredTarget?.type === 'site' && hoveredTarget.id === site.id;
+            const sz = (site.size * (isHov ? 1.15 : 1.0)) * dpr;
+            const iconImg = getSiteIconImage(site.icon);
 
-                ctx.save();
-                ctx.globalAlpha = alpha;
-
-                // Outer tactical badge disc
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            if (iconImg) {
+                if (site.isLanding && modeStr === 'dark') {
+                    ctx.filter = 'invert(1)';
+                }
+                ctx.drawImage(iconImg, sp.x - sz / 2, sp.y - sz / 2, sz, sz);
+            } else {
                 ctx.beginPath();
-                ctx.arc(sp.x, sp.y, pinR, 0, Math.PI * 2);
-                ctx.fillStyle = 'rgba(8, 13, 24, 0.88)';
+                ctx.arc(sp.x, sp.y, 6 * dpr, 0, Math.PI * 2);
+                ctx.fillStyle = '#22d3ee';
                 ctx.fill();
-                ctx.strokeStyle = accent;
-                ctx.lineWidth = (isHov ? 1.9 : 1.4) * dpr;
-                if (isHov) {
-                    ctx.shadowColor = accent;
-                    ctx.shadowBlur = 8 * dpr;
-                }
-                ctx.stroke();
-                ctx.shadowBlur = 0;
+            }
+            ctx.restore();
 
-                // Inner rocket delta or landing reticle
-                if (site.kind === 'landing') {
-                    ctx.beginPath();
-                    ctx.arc(sp.x, sp.y, 3.2 * dpr, 0, Math.PI * 2);
-                    ctx.strokeStyle = accent;
-                    ctx.lineWidth = 1.3 * dpr;
-                    ctx.stroke();
-                } else {
-                    ctx.beginPath();
-                    ctx.moveTo(sp.x, sp.y - 5.2 * dpr);
-                    ctx.lineTo(sp.x + 3.4 * dpr, sp.y + 4.2 * dpr);
-                    ctx.lineTo(sp.x, sp.y + 2.2 * dpr);
-                    ctx.lineTo(sp.x - 3.4 * dpr, sp.y + 4.2 * dpr);
-                    ctx.closePath();
-                    ctx.fillStyle = '#f8fafc';
-                    ctx.fill();
-                }
-
-                // Label pill below pin
-                ctx.font = `600 ${9.8 * dpr}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
-                const lw = ctx.measureText(site.label).width + 9 * dpr;
-                const lh = 15 * dpr;
-                const lx = sp.x - lw / 2;
-                const ly = sp.y + pinR + 2.5 * dpr;
-                drawRoundedPill(ctx, lx, ly, lw, lh, 4 * dpr);
-                ctx.fillStyle = 'rgba(8, 13, 24, 0.84)';
-                ctx.fill();
-                ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-                ctx.lineWidth = 0.9 * dpr;
-                ctx.stroke();
-                ctx.fillStyle = '#e2e8f0';
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText(site.label, sp.x, ly + lh / 2 + 0.4 * dpr);
-                ctx.restore();
-
-                if (recordHits) {
-                    hitSites.push({
-                        ...site,
-                        x: sp.x,
-                        y: sp.y,
-                        r: pinR + 4 * dpr,
-                    });
-                }
+            if (recordHits) {
+                hitSites.push({
+                    ...site,
+                    x: sp.x,
+                    y: sp.y,
+                    r: (site.size * 0.5 + 4) * dpr,
+                });
             }
         }
+
+        // 8. WGS84 Geodesic Measurement Overlay (coexists seamlessly with 3D Globe)
+        drawGlobeMeasurementOverlay(ctx, proj, pixW, pixH, dpr, modeStr);
 
         if (recordHits) {
             frameHitZones = hitZones;
@@ -1418,6 +1879,188 @@
         if (recordHits) {
             updateAltitudeReadout();
             updatePopupPosition(proj, dpr);
+        }
+    }
+
+    function drawGlobeMeasurementOverlay(ctx, proj, pixW, pixH, dpr, modeStr) {
+        if (!window.HudRuler || typeof window.HudRuler.getRenderData !== 'function') return;
+        const data = window.HudRuler.getRenderData();
+        if (!data || !data.open) return;
+
+        function ptsToVec3Array(pts) {
+            if (!pts || pts.length < 2) return null;
+            const out = [];
+            for (let i = 0; i < pts.length; i++) {
+                const lat = typeof pts[i].lat === 'number' ? pts[i].lat : pts[i][0];
+                const lng = typeof pts[i].lng === 'number' ? pts[i].lng : pts[i][1];
+                out.push(...latLngToVec3(lat, lng));
+            }
+            return new Float32Array(out);
+        }
+
+        function strokeSegment(seg, isPreview) {
+            const coords = ptsToVec3Array(seg.pts);
+            if (!coords) return;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(proj.cx, proj.cy, proj.radius + 1 * dpr, 0, Math.PI * 2);
+            ctx.clip();
+
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            if (isPreview) ctx.setLineDash([6 * dpr, 5 * dpr]);
+
+            // Subtle dark casing so bright lines remain readable on both light vector and satellite
+            ctx.beginPath();
+            stroke3DPolyline(ctx, coords, proj);
+            ctx.strokeStyle = modeStr === 'light' ? 'rgba(255, 255, 255, 0.82)' : 'rgba(2, 6, 23, 0.78)';
+            ctx.lineWidth = (isPreview ? 4.0 : 4.6) * dpr;
+            ctx.stroke();
+
+            ctx.beginPath();
+            stroke3DPolyline(ctx, coords, proj);
+            ctx.strokeStyle = seg.color || '#22d3ee';
+            ctx.lineWidth = (isPreview ? 2.1 : 2.6) * dpr;
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Committed & preview geodesic arcs
+        for (const seg of data.segments || []) strokeSegment(seg, false);
+        for (const seg of data.previewSegments || []) strokeSegment(seg, true);
+
+        // Route vertices (dual-contrast dots matching 2D .measure-point)
+        const drawnNodes = new Set();
+        for (const route of data.routes || []) {
+            for (const node of route) {
+                if (drawnNodes.has(node) || node === data.editingNode) continue;
+                drawnNodes.add(node);
+                const sp = proj.latLngToScreen(node.value.lat, node.value.lng);
+                if (sp.zc < 0.01) continue;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 5.2 * dpr, 0, Math.PI * 2);
+                ctx.fillStyle = '#0f172a';
+                ctx.fill();
+                ctx.lineWidth = 1.6 * dpr;
+                ctx.strokeStyle = '#ffffff';
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 2.8 * dpr, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // Editing node (amber highlight)
+        if (data.editingValue) {
+            const sp = proj.latLngToScreen(data.editingValue.lat, data.editingValue.lng);
+            if (sp.zc >= 0.01) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 6.2 * dpr, 0, Math.PI * 2);
+                ctx.fillStyle = '#f59e0b';
+                ctx.fill();
+                ctx.lineWidth = 2 * dpr;
+                ctx.strokeStyle = '#0f172a';
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 8 * dpr, 0, Math.PI * 2);
+                ctx.lineWidth = 1.4 * dpr;
+                ctx.strokeStyle = '#ffffff';
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        // High-contrast dual-ring + crosshair snap target reticle (matching 2D .measure-target)
+        if (data.snapTarget) {
+            const sp = proj.latLngToScreen(data.snapTarget.lat, data.snapTarget.lng);
+            if (sp.zc >= 0.01) {
+                ctx.save();
+                // Outer dark halo
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 11 * dpr, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+                ctx.lineWidth = 3.2 * dpr;
+                ctx.stroke();
+                // Inner bright white ring
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 9.2 * dpr, 0, Math.PI * 2);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2.0 * dpr;
+                ctx.stroke();
+                // Crosshair ticks (dark outline + white core)
+                const arm = 6 * dpr;
+                ctx.beginPath();
+                ctx.moveTo(sp.x - arm, sp.y);
+                ctx.lineTo(sp.x + arm, sp.y);
+                ctx.moveTo(sp.x, sp.y - arm);
+                ctx.lineTo(sp.x, sp.y + arm);
+                ctx.strokeStyle = 'rgba(2, 6, 23, 0.95)';
+                ctx.lineWidth = 3.2 * dpr;
+                ctx.stroke();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.4 * dpr;
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        // Segment distance/azimuth pill labels with simple collision avoidance
+        const allLabelSegs = [...(data.segments || []), ...(data.previewSegments || [])];
+        if (allLabelSegs.length > 0) {
+            const placed = [];
+            ctx.save();
+            ctx.font = `600 ${11 * dpr}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const padX = 8 * dpr;
+            const pillH = 21 * dpr;
+            const isLight = modeStr === 'light';
+
+            for (const seg of allLabelSegs) {
+                if (!seg.anchor || !seg.label) continue;
+                const sp = proj.latLngToScreen(seg.anchor.lat, seg.anchor.lng);
+                if (sp.zc < 0.04) continue;
+                if (sp.x < -60 * dpr || sp.x > pixW + 60 * dpr || sp.y < -30 * dpr || sp.y > pixH + 30 * dpr) continue;
+
+                const tw = ctx.measureText(seg.label).width;
+                const pillW = tw + padX * 2;
+                const left = clamp(sp.x - pillW / 2, 6 * dpr, pixW - pillW - 6 * dpr);
+                let top = sp.y - pillH - 6 * dpr;
+
+                for (let slot = 0; slot <= placed.length * 2 + 1; slot++) {
+                    const offset = (6 + Math.floor(slot / 2) * (pillH / dpr + 4)) * dpr;
+                    const candTop = slot % 2 ? sp.y + offset : sp.y - offset - pillH;
+                    if (candTop < 6 * dpr || candTop + pillH > pixH - 6 * dpr) continue;
+                    const collides = placed.some(
+                        r =>
+                            left < r.right + 3 * dpr &&
+                            left + pillW > r.left - 3 * dpr &&
+                            candTop < r.bottom + 3 * dpr &&
+                            candTop + pillH > r.top - 3 * dpr
+                    );
+                    if (!collides) {
+                        top = candTop;
+                        break;
+                    }
+                }
+                placed.push({ left, right: left + pillW, top, bottom: top + pillH });
+
+                drawRoundedPill(ctx, left, top, pillW, pillH, 6 * dpr);
+                ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(9, 14, 26, 0.90)';
+                ctx.fill();
+                ctx.strokeStyle = seg.color || '#22d3ee';
+                ctx.lineWidth = 1.3 * dpr;
+                ctx.stroke();
+
+                ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
+                ctx.fillText(seg.label, left + pillW / 2, top + pillH / 2 + 0.5 * dpr);
+            }
+            ctx.restore();
         }
     }
 
@@ -1543,10 +2186,8 @@
     }
 
     function syncCursorReadoutFromGlobe(clientX, clientY) {
-        const dmsEl = document.getElementById('coordDms');
         const decEl = document.getElementById('coordDec');
-        const tagEl = document.getElementById('coordModeTag');
-        if (!dmsEl || !decEl || !viewportEl) return;
+        if (!decEl || !viewportEl) return null;
 
         const rect = viewportEl.getBoundingClientRect();
         const sx = clientX - rect.left;
@@ -1557,17 +2198,10 @@
 
         if (hitGeo) {
             lastCursorLatLng = L.latLng(hitGeo.lat, hitGeo.lng);
-            if (tagEl) tagEl.textContent = '3D';
-            dmsEl.textContent = AeroGeo.formatDMS(hitGeo.lat, hitGeo.lng);
             decEl.textContent = AeroGeo.formatDecimal(hitGeo.lat, hitGeo.lng);
             return hitGeo;
-        } else {
-            lastCursorLatLng = L.latLng(camLat, camLng);
-            if (tagEl) tagEl.textContent = 'CTR';
-            dmsEl.textContent = AeroGeo.formatDMS(camLat, camLng);
-            decEl.textContent = AeroGeo.formatDecimal(camLat, camLng);
-            return null;
         }
+        return null;
     }
 
     function applyHoverLinkage(hit) {
@@ -1701,9 +2335,6 @@
         if (!viewportEl) initDOM();
         ensureAssetsLoaded();
 
-        if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) {
-            window.HudRuler.close();
-        }
         if (map) map.closePopup();
 
         const center2D = map ? map.getCenter() : { lat: 24.0, lng: 112.0 };
@@ -1777,14 +2408,13 @@
                 if (map) {
                     map.invalidateSize({ animate: false });
                     const c2d = map.getCenter();
-                    const tagEl = document.getElementById('coordModeTag');
-                    const dmsEl = document.getElementById('coordDms');
                     const decEl = document.getElementById('coordDec');
-                    if (tagEl) tagEl.textContent = 'CTR';
-                    if (dmsEl) dmsEl.textContent = AeroGeo.formatDMS(c2d.lat, c2d.lng);
                     if (decEl) decEl.textContent = AeroGeo.formatDecimal(c2d.lat, c2d.lng);
                     if (typeof options.onEntered2D === 'function') {
                         options.onEntered2D();
+                    }
+                    if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) {
+                        window.HudRuler.refreshStyle();
                     }
                 }
             }, 260);
@@ -1806,7 +2436,7 @@
             initialZoom: 3.25,
             zoom: 2.75,
             durationMs: 460,
-            toast: '已自动切入 3D 地球视图（向内滚轮或按 G 切回 2D 航图）',
+            toast: '已切入 3D 地球视图（向内滚轮或按 G 切回 2D 地图）',
         });
     }
 
@@ -1826,19 +2456,34 @@
     }
 
     function flyToZoneExtent(extent) {
-        if (!extent) return;
-        const targetZoom = clamp(extent.idealGlobeZoom || 2.45, 1.85, 3.15);
-        if (!isActive) {
-            enterGlobe({
-                lat: extent.centerLat,
-                lng: extent.centerLng,
-                initialZoom: 3.18,
-                zoom: targetZoom,
-                durationMs: 680,
-            });
-        } else {
-            flyToGlobe(extent.centerLat, extent.centerLng, targetZoom, 680);
+        if (!extent || !isActive) return;
+        const targetZoom = clamp(extent.idealGlobeZoom || 2.45, 1.85, 3.6);
+        flyToGlobe(extent.centerLat, extent.centerLng, targetZoom, 680);
+    }
+
+    function focusPolygon(poly, openPopup = false) {
+        if (!poly || !isActive) return;
+        const meta = poly._hudMeta || null;
+        const pts = meta && Array.isArray(meta.latlngs) && meta.latlngs.length > 0 ? meta.latlngs : null;
+        let lat = camLat;
+        let lng = camLng;
+        let targetZoom = Math.max(camZoom, 3.1);
+        if (pts) {
+            const extent = AeroGeo.computeZoneExtent(pts);
+            lat = extent.centerLat;
+            lng = extent.centerLng;
+            targetZoom = clamp(extent.idealGlobeZoom || 3.1, 2.2, 3.85);
+        } else if (poly.getBounds && poly.getBounds().isValid()) {
+            const c = poly.getBounds().getCenter();
+            lat = c.lat;
+            lng = c.lng;
         }
+        flyToGlobe(lat, lng, targetZoom, 620, () => {
+            if (openPopup && meta && isActive) {
+                const anchor = pts ? AeroGeo.computeCentroid(pts) : [lat, lng];
+                openGlobePopup(anchor[0], anchor[1], buildHudPopupHtml(meta, `globe-focus-${meta.code || 'notice'}`), meta);
+            }
+        });
     }
 
     async function fitAllVisibleZones(opts = {}) {
@@ -1917,7 +2562,18 @@
 
         overlayCanvas.addEventListener('pointerdown', e => {
             if (!isActive || (window.isCustomSelecting && window.isCustomSelecting())) return;
-            if (e.button !== 0) return;
+            if (e.button !== 0 && e.pointerType !== 'touch') return;
+
+            if (e.pointerType === 'touch') {
+                activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (activeTouchPointers.size === 2) {
+                    const pts = Array.from(activeTouchPointers.values());
+                    pinchLastDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    pointerDownInfo = null;
+                    cancelCameraAnimations();
+                    return;
+                }
+            }
 
             cancelCameraAnimations();
             pointerDownInfo = {
@@ -1941,6 +2597,21 @@
 
         overlayCanvas.addEventListener('pointermove', e => {
             if (!isActive || (window.isCustomSelecting && window.isCustomSelecting())) return;
+
+            if (e.pointerType === 'touch' && activeTouchPointers.has(e.pointerId)) {
+                activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (activeTouchPointers.size === 2) {
+                    const pts = Array.from(activeTouchPointers.values());
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    if (pinchLastDist > 10 && dist > 10) {
+                        const delta = Math.log2(dist / pinchLastDist) * 1.15;
+                        camZoom = clamp(camZoom + delta, GLOBE_MIN_ZOOM, GLOBE_MAX_ZOOM);
+                        requestRender();
+                    }
+                    pinchLastDist = dist;
+                    return;
+                }
+            }
 
             if (pointerDownInfo && e.pointerId === pointerDownInfo.id) {
                 const dx = e.clientX - pointerDownInfo.lastX;
@@ -1975,11 +2646,19 @@
             }
 
             syncCursorReadoutFromGlobe(e.clientX, e.clientY);
-            const hit = hitTestAtClientPoint(e.clientX, e.clientY);
-            applyHoverLinkage(hit);
+            if (!(window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen())) {
+                const hit = hitTestAtClientPoint(e.clientX, e.clientY);
+                applyHoverLinkage(hit);
+            } else {
+                applyHoverLinkage(null);
+            }
         });
 
         function endDrag(e) {
+            if (e.pointerType === 'touch') {
+                activeTouchPointers.delete(e.pointerId);
+                if (activeTouchPointers.size < 2) pinchLastDist = 0;
+            }
             if (!pointerDownInfo || e.pointerId !== pointerDownInfo.id) return;
             const wasMoved = pointerDownInfo.moved;
             if (overlayCanvas.hasPointerCapture && overlayCanvas.hasPointerCapture(e.pointerId)) {
@@ -1989,33 +2668,18 @@
             overlayCanvas.style.cursor = hoveredTarget ? 'pointer' : 'grab';
 
             if (!wasMoved) {
+                if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) {
+                    return;
+                }
                 const hit = hitTestAtClientPoint(e.clientX, e.clientY);
                 if (hit) {
                     if (hit.type === 'site') {
                         const s = hit.site;
                         if (s.mergedHainan) {
                             const { wc, hncs } = s.mergedHainan;
-                            const html = `
-                                <div class="hud-popup-card">
-                                    <div class="hud-popup-head">
-                                        <span class="hud-popup-code">文昌航天发射场群</span>
-                                        <span class="src-pill src-faa">国家 + 商业双场区</span>
-                                    </div>
-                                    <div class="hud-popup-section">
-                                        <div class="hud-sec-label">
-                                            <span>WSLS &amp; HCSLS · 双击球面可拉近查看工位</span>
-                                            <a href="${wc.url}" target="_blank" rel="noopener">文昌百科 ↗</a>
-                                        </div>
-                                        <div class="hud-time-box">
-                                            <div><b>文昌航天发射场：</b>${wc.desc}</div>
-                                            <div style="margin-top:5px;"><b>海南商业航天发射场：</b>${hncs.desc}</div>
-                                            <div class="hud-time-utc mono-num">中心：${AeroGeo.formatDMS(s.lat, s.lng)}</div>
-                                        </div>
-                                    </div>
-                                </div>`;
-                            openGlobePopup(s.lat, s.lng, html, null);
+                            openGlobePopup(s.lat, s.lng, buildHainanMergedPopupHtml(wc, hncs), null);
                         } else {
-                            openGlobePopup(s.lat, s.lng, buildSitePopupHtml(s.data, s.isLanding), null);
+                            openGlobePopup(s.lat, s.lng, buildSitePopupHtml(s.data), null);
                         }
                     } else if (hit.meta) {
                         const anchor = hit.centroid || [camLat, camLng];
@@ -2038,22 +2702,18 @@
             }
         });
 
-        // Double-click on 3D sphere -> dive smoothly into 2D chart at clicked coordinate
+        // Double-click on 3D sphere -> zoom in toward clicked coordinate (unless measuring)
         overlayCanvas.addEventListener('dblclick', e => {
             if (!isActive || isTransitioning) return;
+            if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) return;
             e.preventDefault();
             const geo = syncCursorReadoutFromGlobe(e.clientX, e.clientY);
             if (geo) {
-                exitGlobe({
-                    lat: geo.lat,
-                    lng: geo.lng,
-                    zoom2D: 5,
-                    toast: '已无缝拉近切回 2D 航图细节视图',
-                });
+                flyToGlobe(geo.lat, geo.lng, Math.min(GLOBE_MAX_ZOOM, camZoom + 0.65), 360);
             }
         });
 
-        // Smooth wheel zoom in 3D Globe + automatic handoff to 2D at zoom >= 4.2
+        // Smooth wheel zoom in 3D Globe (stays in 3D Globe; no auto-switch to 2D)
         viewportEl.addEventListener(
             'wheel',
             e => {
@@ -2072,23 +2732,8 @@
                 const cursorGeo = syncCursorReadoutFromGlobe(e.clientX, e.clientY);
                 const nextZoom = camZoom + delta;
 
-                // Zooming inward past near-earth threshold -> seamless handoff to 2D chart
-                if (delta > 0 && nextZoom >= HANDOFF_TO_2D_ZOOM) {
-                    wheelCooldownUntil = now + 520;
-                    const handoffLat = cursorGeo ? camLat + (cursorGeo.lat - camLat) * 0.35 : camLat;
-                    const handoffLng = cursorGeo ? normalizeLng(camLng + normalizeLng(cursorGeo.lng - camLng) * 0.35) : camLng;
-                    exitGlobe({
-                        lat: handoffLat,
-                        lng: handoffLng,
-                        zoom2D: 4,
-                        quick: true,
-                        toast: '已拉近切回 2D 航图视图',
-                    });
-                    return;
-                }
-
-                // Gently steer toward cursor point on sphere when zooming in (Google Earth feel)
-                if (delta > 0 && cursorGeo) {
+                // Gently steer toward cursor point on sphere when zooming in (only while zoom can increase)
+                if (delta > 0 && cursorGeo && camZoom < GLOBE_MAX_ZOOM - 1e-4) {
                     const pull = clamp(delta * 0.28, 0, 0.14);
                     camLat = clamp(camLat + (cursorGeo.lat - camLat) * pull, -82, 82);
                     camLng = normalizeLng(camLng + normalizeLng(cursorGeo.lng - camLng) * pull);
@@ -2134,9 +2779,9 @@
         controls.className = 'globe-controls';
         controls.innerHTML = `
             <div class="globe-ctrl-bar hud-glass">
-                <button type="button" id="btnGlobeZoomIn" class="globe-ctrl-btn" title="放大地球（贴近地表自动切回 2D 航图）" aria-label="放大">+</button>
-                <button type="button" id="btnGlobeZoomOut" class="globe-ctrl-btn" title="缩小拉远至深空轨道视角" aria-label="缩小">−</button>
-                <button type="button" id="btnGlobeResetView" class="globe-ctrl-btn globe-ctrl-reset" title="重置为亚太地球视角" aria-label="重置视角">
+                <button type="button" id="btnGlobeZoomIn" class="globe-ctrl-btn" title="放大" aria-label="放大">+</button>
+                <button type="button" id="btnGlobeZoomOut" class="globe-ctrl-btn" title="缩小" aria-label="缩小">−</button>
+                <button type="button" id="btnGlobeResetView" class="globe-ctrl-btn globe-ctrl-reset" title="重置视角" aria-label="重置视角">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polygon points="12 2 19 21 12 17 5 21 12 2"/>
                     </svg>
@@ -2161,17 +2806,16 @@
 
         initWebGL();
         bindGlobeEvents();
+        if (window.HudRuler && typeof window.HudRuler.bindGlobeSurface === 'function') {
+            window.HudRuler.bindGlobeSurface(viewportEl);
+        }
         map.on('layeradd layerremove', ({ layer }) => {
             if (layer.isNotam) requestRender();
         });
 
         document.getElementById('btnGlobeZoomIn')?.addEventListener('click', () => {
             if (!isActive || isTransitioning) return;
-            if (camZoom + 0.45 >= HANDOFF_TO_2D_ZOOM) {
-                exitGlobe({ zoom2D: 4, toast: '已拉近切回 2D 航图视图' });
-            } else {
-                flyToGlobe(camLat, camLng, camZoom + 0.45, 260);
-            }
+            flyToGlobe(camLat, camLng, Math.min(GLOBE_MAX_ZOOM, camZoom + 0.45), 260);
         });
 
         document.getElementById('btnGlobeZoomOut')?.addEventListener('click', () => {
@@ -2183,36 +2827,6 @@
             if (!isActive || isTransitioning) return;
             flyToGlobe(18.0, 110.0, 2.55, 520);
         });
-
-        // Attach 2D low-zoom wheel-out & "-" button listeners on Leaflet container
-        if (allmap) {
-            allmap.addEventListener(
-                'wheel',
-                e => {
-                    if (isActive || isTransitioning || !map) return;
-                    if (window.isCustomSelecting && window.isCustomSelecting()) return;
-                    if (e.deltaY > 0 && map.getZoom() <= ENTER_FROM_2D_ZOOM) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        enterFromWheelOut();
-                    }
-                },
-                { passive: false, capture: true }
-            );
-        }
-
-        const zoomOutBtn = document.querySelector('.leaflet-control-zoom-out');
-        zoomOutBtn?.addEventListener(
-            'click',
-            e => {
-                if (!isActive && !isTransitioning && map && map.getZoom() <= ENTER_FROM_2D_ZOOM) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    enterFromWheelOut();
-                }
-            },
-            true
-        );
     }
 
     function toggleGlobe(forceState) {
@@ -2226,12 +2840,12 @@
                 initialZoom: 3.2,
                 zoom: 2.58,
                 durationMs: 560,
-                toast: '已切换至：3D 地球态势视图 (快捷键 G)',
+                toast: '已切换至：3D 地球视图 (快捷键 G)',
             });
         } else {
             exitGlobe({
                 zoom2D: 4.5,
-                toast: '已切换至：2D 航图态势视图 (快捷键 G)',
+                toast: '已切换至：2D 地图视图 (快捷键 G)',
             });
         }
     }
@@ -2245,6 +2859,7 @@
         enterFromWheelOut,
         flyTo: flyToGlobe,
         flyToZoneExtent,
+        focusPolygon,
         diveTo2DBounds,
         fitAllVisibleZones,
         requestRender,
@@ -2268,6 +2883,15 @@
             const proj = makeCameraProjector(camLat, camLng, cxCss, cyCss, radiusCss);
             return proj.screenToLatLng(containerX, containerY);
         },
+        latLngToScreen(lat, lng) {
+            if (!viewportEl) return null;
+            const w = viewportEl.clientWidth || window.innerWidth;
+            const h = viewportEl.clientHeight || window.innerHeight;
+            const { cxCss, cyCss, radiusCss } = computeGlobeLayout(w, h, currentOffsetX);
+            const proj = makeCameraProjector(camLat, camLng, cxCss, cyCss, radiusCss);
+            return proj.latLngToScreen(lat, lng);
+        },
+        getViewportEl: () => viewportEl,
     };
 
     if (document.readyState === 'loading') {

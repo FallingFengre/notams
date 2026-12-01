@@ -21,6 +21,7 @@ function measureGeodesic(start, end) {
             nm: meters / 1852,
             azimuthDeg,
             parts: [arc],
+            rawPoints: arc,
             anchor: mid,
         };
     }
@@ -94,6 +95,7 @@ function measureGeodesic(start, end) {
         nm: meters / 1852,
         azimuthDeg,
         parts,
+        rawPoints: points,
         anchor,
     };
 }
@@ -108,7 +110,6 @@ function measureGeodesic(start, end) {
         const statusEl = document.getElementById('measureStatusTag');
         const totalEl = document.getElementById('measureTotalText');
         const listEl = document.getElementById('measureSegmentList');
-        const emptyEl = document.getElementById('measureEmptyHint');
         const btnResume = document.getElementById('btnMeasureResume');
         const btnUndo = document.getElementById('btnMeasureUndo');
         const btnClear = document.getElementById('btnMeasureClear');
@@ -142,7 +143,52 @@ function measureGeodesic(start, end) {
         let previewFrame = 0;
         let labelFrame = 0;
         let pendingPointer = null;
+        let pendingPointerGlobe = false;
         let segmentCount = 0;
+
+        // Structured geometry state mirrored to 3D Globe overlay renderer
+        let committedSegments = [];
+        let previewSegments = [];
+        let currentSnapTarget = null;
+        let globeSurface = null;
+
+        function isGlobeActive() {
+            return Boolean(window.GlobeView && window.GlobeView.isActive());
+        }
+
+        function notifyGlobe() {
+            if (window.GlobeView && window.GlobeView.isActive()) {
+                window.GlobeView.requestRender();
+            }
+        }
+
+        function syncSurfaceClasses() {
+            const pickingOn = open && picking;
+            const draggingOn = open && !!pointDrag;
+            container.classList.toggle('measure-picking', pickingOn);
+            container.classList.toggle('measure-dragging', draggingOn);
+            if (!open) container.classList.remove('measure-editable');
+            if (globeSurface) {
+                globeSurface.classList.toggle('measure-picking', pickingOn);
+                globeSurface.classList.toggle('measure-dragging', draggingOn);
+                if (!open) globeSurface.classList.remove('measure-editable');
+            }
+        }
+
+        function setEditableClass(flag) {
+            container.classList.toggle('measure-editable', flag);
+            if (globeSurface) globeSurface.classList.toggle('measure-editable', flag);
+        }
+
+        function eventToLatLng(e, useGlobe) {
+            if (useGlobe) {
+                if (!globeSurface || !window.GlobeView || typeof window.GlobeView.screenToLatLng !== 'function') return null;
+                const rect = globeSurface.getBoundingClientRect();
+                const geo = window.GlobeView.screenToLatLng(e.clientX - rect.left, e.clientY - rect.top);
+                return geo ? L.latLng(geo.lat, geo.lng) : null;
+            }
+            return map.mouseEventToLatLng(e);
+        }
 
         function getSegmentColors() {
             return currentBasemapMode === 'light'
@@ -166,13 +212,15 @@ function measureGeodesic(start, end) {
             });
         }
 
-        const targetIcon = markerIcon('measure-target', 18);
+        const targetIcon = markerIcon('measure-target', 22);
 
         function clearHint() {
+            currentSnapTarget = null;
             if (snapHint) {
                 snapHint.remove();
                 snapHint = null;
             }
+            notifyGlobe();
         }
 
         function showHint(target) {
@@ -180,16 +228,25 @@ function measureGeodesic(start, end) {
                 clearHint();
                 return;
             }
-            if (snapHint) snapHint.setLatLng(target);
-            else snapHint = L.marker(target, { ...passive, icon: targetIcon }).addTo(map);
+            currentSnapTarget = L.latLng(target);
+            if (!isGlobeActive()) {
+                if (snapHint) snapHint.setLatLng(target);
+                else snapHint = L.marker(target, { ...passive, icon: targetIcon }).addTo(map);
+            } else if (snapHint) {
+                snapHint.remove();
+                snapHint = null;
+            }
+            notifyGlobe();
         }
 
         function clearTracking() {
             cancelAnimationFrame(previewFrame);
             previewFrame = 0;
             pendingPointer = null;
+            previewSegments = [];
             clearHint();
             previewLayers?.clearLayers();
+            notifyGlobe();
         }
 
         function invalidateCandidates() {
@@ -215,16 +272,40 @@ function measureGeodesic(start, end) {
             return candidates;
         }
 
-        function nearest(p, radiusPx) {
-            const cursor = map.latLngToContainerPoint(p);
+        function nearest(p, radiusPx, useGlobe = isGlobeActive()) {
+            if (!p) return null;
+            let cursorX = 0;
+            let cursorY = 0;
+            if (useGlobe) {
+                if (!window.GlobeView || typeof window.GlobeView.latLngToScreen !== 'function') return null;
+                const cp = window.GlobeView.latLngToScreen(p.lat, p.lng);
+                if (!cp || cp.zc < 0.01) return null;
+                cursorX = cp.x;
+                cursorY = cp.y;
+            } else {
+                const cp = map.latLngToContainerPoint(p);
+                cursorX = cp.x;
+                cursorY = cp.y;
+            }
             let best = null;
 
             function consider(value, node = null) {
                 if (!value) return;
-                const wrapped = L.latLng(value.lat, longitudeNear(value.lng, p.lng));
-                const d = cursor.distanceTo(map.latLngToContainerPoint(wrapped));
+                let d = Infinity;
+                let candidateVal = value;
+                if (useGlobe) {
+                    const sp = window.GlobeView.latLngToScreen(value.lat, value.lng);
+                    if (!sp || sp.zc < 0.01) return;
+                    d = Math.hypot(cursorX - sp.x, cursorY - sp.y);
+                    candidateVal = L.latLng(value.lat, value.lng);
+                } else {
+                    const wrapped = L.latLng(value.lat, longitudeNear(value.lng, p.lng));
+                    const sp = map.latLngToContainerPoint(wrapped);
+                    d = Math.hypot(cursorX - sp.x, cursorY - sp.y);
+                    candidateVal = wrapped;
+                }
                 if (d <= radiusPx && (!best || d < best.d)) {
-                    best = { value: wrapped, node, d };
+                    best = { value: candidateVal, node, d };
                 }
             }
 
@@ -238,12 +319,21 @@ function measureGeodesic(start, end) {
             if (!picking && !editing) return best;
 
             for (const target of getCandidates()) consider(target);
-            for (const site of [...(launchSiteMarkers || []), ...(landingZoneMarkers || [])]) {
-                if (site && map.hasLayer(site)) consider(site.getLatLng());
-            }
-            if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) {
-                for (const site of hainanSeparateMarkers || []) {
-                    if (site) consider(site.getLatLng());
+            if (useGlobe) {
+                if (typeof LAUNCH_SITES_DATA !== 'undefined') {
+                    for (const s of LAUNCH_SITES_DATA) consider(L.latLng(s.lat, s.lng));
+                }
+                if (typeof LANDING_ZONES_DATA !== 'undefined') {
+                    for (const lz of LANDING_ZONES_DATA) consider(L.latLng(lz.lat, lz.lng));
+                }
+            } else {
+                for (const site of [...(launchSiteMarkers || []), ...(landingZoneMarkers || [])]) {
+                    if (site && map.hasLayer(site)) consider(site.getLatLng());
+                }
+                if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) {
+                    for (const site of hainanSeparateMarkers || []) {
+                        if (site) consider(site.getLatLng());
+                    }
                 }
             }
             return best;
@@ -308,7 +398,7 @@ function measureGeodesic(start, end) {
             const palette = getSegmentColors();
             const color = palette[index % palette.length];
             const azStr = `AZ ${String(Math.round(geo.azimuthDeg)).padStart(3, '0')}°`;
-            const mapBadgeText = `${index + 1} · ${formatDistKm(geo.km)} (${formatDistNm(geo.nm)}) · ${azStr}`;
+            const mapBadgeText = formatDistKm(geo.km);
             const options = {
                 ...passive,
                 color,
@@ -337,6 +427,18 @@ function measureGeodesic(start, end) {
                 queueLabelLayout();
             }
 
+            const segRecord = {
+                pts: geo.rawPoints || (geo.parts[0] || [L.latLng(start), L.latLng(end)]),
+                color,
+                label: mapBadgeText,
+                anchor: geo.anchor,
+            };
+            if (preview) {
+                previewSegments.push(segRecord);
+            } else {
+                committedSegments.push(segRecord);
+            }
+
             return {
                 km: geo.km,
                 nm: geo.nm,
@@ -351,10 +453,10 @@ function measureGeodesic(start, end) {
 
         function releasePointDrag() {
             if (!pointDrag) return;
-            const { id, handlers } = pointDrag;
+            const { id, handlers, captureEl } = pointDrag;
             pointDrag = null;
-            if (container.hasPointerCapture && container.hasPointerCapture(id)) {
-                container.releasePointerCapture(id);
+            if (captureEl && captureEl.hasPointerCapture && captureEl.hasPointerCapture(id)) {
+                captureEl.releasePointerCapture(id);
             }
             handlers.forEach(h => h.enable());
         }
@@ -384,8 +486,11 @@ function measureGeodesic(start, end) {
 
         function drawEdit(value) {
             draft = value;
-            previewLayers.clearLayers();
-            worldMarker(value, { ...passive, icon: markerIcon('measure-point editing', 10) }).addTo(previewLayers);
+            previewSegments = [];
+            previewLayers?.clearLayers();
+            if (previewLayers) {
+                worldMarker(value, { ...passive, icon: markerIcon('measure-point editing', 10) }).addTo(previewLayers);
+            }
             for (const { a, b, index, distSpan, azSpan } of incident) {
                 const info = addSegment(
                     a === editing ? value : a.value,
@@ -397,10 +502,13 @@ function measureGeodesic(start, end) {
                 if (distSpan) distSpan.textContent = info.rowText;
                 if (azSpan) azSpan.textContent = info.azText;
             }
+            notifyGlobe();
         }
 
         function renderMeasurement() {
             clearTracking();
+            committedSegments = [];
+            previewSegments = [];
             drawings.clearLayers();
             listEl.replaceChildren();
             incident = [];
@@ -476,18 +584,15 @@ function measureGeodesic(start, end) {
             if (totalEl) {
                 totalEl.textContent = segmentCount > 0
                     ? `总计 ${totalKm.toLocaleString('en-US', { maximumFractionDigits: 1 })} km · ${totalNm.toLocaleString('en-US', { maximumFractionDigits: 1 })} NM`
-                    : '点击航图选取测点（自动吸附发射场与顶点）';
+                    : '点击地图选点，再点末点结束';
             }
 
-            if (emptyEl) {
-                emptyEl.style.display = segmentCount === 0 ? 'block' : 'none';
-            }
             listEl.style.display = segmentCount === 0 ? 'none' : 'flex';
 
             if (statusEl) {
-                if (editing) statusEl.textContent = '拖拽调点中 · Esc 确定';
-                else if (!picking) statusEl.textContent = routes.length ? '已锁定 · 拖拽测点微调' : '就绪 · 点击继续选点';
-                else if (activeRoute) statusEl.textContent = '测绘中 · 右键/Esc 结束';
+                if (editing) statusEl.textContent = '松开确定';
+                else if (!picking) statusEl.textContent = routes.length ? '已完成' : '就绪';
+                else if (activeRoute) statusEl.textContent = '再点末点结束';
                 else statusEl.textContent = '拾取起点';
             }
 
@@ -497,10 +602,9 @@ function measureGeodesic(start, end) {
             if (btnUndo) btnUndo.disabled = routes.length === 0;
             if (btnClear) btnClear.disabled = routes.length === 0 && !activeRoute;
 
-            container.classList.toggle('measure-picking', open && picking);
-            container.classList.toggle('measure-dragging', open && !!pointDrag);
-            if (!open) container.classList.remove('measure-editable');
+            syncSurfaceClasses();
             listEl.scrollTop = listEl.scrollHeight;
+            notifyGlobe();
         }
 
         function setOpen(nextOpen) {
@@ -512,9 +616,6 @@ function measureGeodesic(start, end) {
             activeRoute = editing = draft = null;
 
             if (open) {
-                if (window.GlobeView && window.GlobeView.isActive()) {
-                    window.GlobeView.exit({ zoom2D: 4.5, quick: true, toast: '已切回 2D 航图以启用 WGS84 测地线精确选点' });
-                }
                 if (typeof closeAllPopovers === 'function') closeAllPopovers();
                 if (window.isCustomSelecting && window.isCustomSelecting()) {
                     window.cancelCustomSelection();
@@ -525,13 +626,16 @@ function measureGeodesic(start, end) {
                 renderMeasurement();
             } else {
                 picking = false;
+                committedSegments = [];
+                previewSegments = [];
                 clearTracking();
                 if (previewLayers) {
                     previewLayers.remove();
                     previewLayers = null;
                 }
                 drawings.remove();
-                container.classList.remove('measure-picking', 'measure-editable', 'measure-dragging');
+                syncSurfaceClasses();
+                notifyGlobe();
             }
         }
 
@@ -589,183 +693,248 @@ function measureGeodesic(start, end) {
         }
 
         const outsideMap = e =>
-            e.target.closest?.('.leaflet-control, .leaflet-popup, #telemetryPill, #commandDock, .dock-popover, #inspectorDrawer, #logPanel, #measureHudPanel');
+            e.target.closest?.('.leaflet-control, .leaflet-popup, .globe-controls, .globe-popup-host, #telemetryPill, #commandDock, .dock-popover, #inspectorDrawer, #logPanel, #measureHudPanel');
 
         function leaveMap() {
             clearTracking();
-            container.classList.remove('measure-editable');
+            setEditableClass(false);
             if (editing) drawEdit(draft);
         }
 
         map.on('movestart', leaveMap);
-        container.addEventListener('pointerleave', leaveMap);
 
-        container.addEventListener('pointermove', e => {
-            if (!open || outsideMap(e) || e.buttons || e.pointerType === 'touch') return;
-            if (window.isCustomSelecting && window.isCustomSelecting()) return;
-            pendingPointer = map.mouseEventToLatLng(e);
-            if (previewFrame) return;
-            previewFrame = requestAnimationFrame(() => {
-                previewFrame = 0;
-                if (!open || !pendingPointer || !previewLayers) return;
-                const target = nearest(pendingPointer, 15);
-                const end = target?.value || pendingPointer;
-                showHint(target?.value);
-                container.classList.toggle('measure-editable', !!target?.node && !picking && !editing);
-                previewLayers.clearLayers();
-                if (activeRoute && activeRoute.length > 0) {
-                    const tail = activeRoute[activeRoute.length - 1];
-                    if (target?.node !== tail) {
-                        addSegment(tail.value, end, segmentCount, previewLayers, true);
-                    }
-                }
+        function bindInteractionSurface(surfaceEl, useGlobe) {
+            if (!surfaceEl || surfaceEl._hudRulerBound) return;
+            surfaceEl._hudRulerBound = true;
+
+            const surfaceMatchesMode = () => (useGlobe ? isGlobeActive() : !isGlobeActive());
+
+            surfaceEl.addEventListener('pointerleave', () => {
+                if (!surfaceMatchesMode()) return;
+                leaveMap();
             });
-        });
 
-        container.addEventListener(
-            'pointerdown',
-            e => {
-                if (!open || (window.isCustomSelecting && window.isCustomSelecting())) return;
-                if (pointDrag) {
+            surfaceEl.addEventListener('pointermove', e => {
+                if (!open || !surfaceMatchesMode() || outsideMap(e) || e.buttons || e.pointerType === 'touch') return;
+                if (window.isCustomSelecting && window.isCustomSelecting()) return;
+                const p = eventToLatLng(e, useGlobe);
+                if (!p) {
+                    clearTracking();
+                    setEditableClass(false);
+                    return;
+                }
+                pendingPointer = p;
+                pendingPointerGlobe = useGlobe;
+                if (previewFrame) return;
+                previewFrame = requestAnimationFrame(() => {
+                    previewFrame = 0;
+                    if (!open || !pendingPointer || !previewLayers) return;
+                    const target = nearest(pendingPointer, 15, pendingPointerGlobe);
+                    const end = target?.value || pendingPointer;
+                    showHint(target?.value);
+                    setEditableClass(!!target?.node && !picking && !editing);
+                    previewSegments = [];
+                    previewLayers.clearLayers();
+                    if (activeRoute && activeRoute.length > 0) {
+                        const tail = activeRoute[activeRoute.length - 1];
+                        if (target?.node !== tail) {
+                            addSegment(tail.value, end, segmentCount, previewLayers, true);
+                        }
+                    }
+                    notifyGlobe();
+                });
+            });
+
+            surfaceEl.addEventListener(
+                'pointerdown',
+                e => {
+                    if (!open || !surfaceMatchesMode() || (window.isCustomSelecting && window.isCustomSelecting())) return;
+                    if (pointDrag) {
+                        e.stopImmediatePropagation();
+                        return;
+                    }
+                    if (!e.isPrimary) {
+                        if (lastPointer) lastPointer.dragged = true;
+                        return;
+                    }
+                    lastPointer = {
+                        id: e.pointerId,
+                        x: e.clientX,
+                        y: e.clientY,
+                        touch: e.pointerType === 'touch',
+                        dragged: false,
+                        handled: false,
+                    };
+                    if (e.button !== 0 || picking || editing || outsideMap(e)) return;
+                    const p = eventToLatLng(e, useGlobe);
+                    if (!p) return;
+                    const target = nearest(p, lastPointer.touch ? 22 : 15, useGlobe);
+                    if (!target?.node) return;
+                    e.preventDefault();
                     e.stopImmediatePropagation();
-                    return;
-                }
-                if (!e.isPrimary) {
-                    if (lastPointer) lastPointer.dragged = true;
-                    return;
-                }
-                lastPointer = {
-                    id: e.pointerId,
-                    x: e.clientX,
-                    y: e.clientY,
-                    touch: e.pointerType === 'touch',
-                    dragged: false,
-                    handled: false,
-                };
-                if (e.button !== 0 || picking || editing || outsideMap(e)) return;
-                const target = nearest(map.mouseEventToLatLng(e), lastPointer.touch ? 22 : 15);
-                if (!target?.node) return;
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                lastPointer.dragged = true;
-                const handlers = [map.dragging, map.touchZoom, map.tapHold].filter(h => h?.enabled());
-                handlers.forEach(h => h.disable());
-                if (container.setPointerCapture) container.setPointerCapture(e.pointerId);
-                pointDrag = { id: e.pointerId, handlers };
-                editing = target.node;
-                renderMeasurement();
-            },
-            true
-        );
-
-        container.addEventListener(
-            'pointermove',
-            e => {
-                if (!open || !lastPointer || e.pointerId !== lastPointer.id) return;
-                if (Math.hypot(e.clientX - lastPointer.x, e.clientY - lastPointer.y) > (lastPointer.touch ? 10 : 4)) {
                     lastPointer.dragged = true;
-                }
-                if (!pointDrag) return;
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                const p = map.mouseEventToLatLng(e);
-                const target = nearest(p, lastPointer.touch ? 26 : 15);
-                drawEdit(target?.value || p);
-                showHint(target?.value);
-            },
-            true
-        );
+                    lastPointer.handled = true;
+                    const handlers = useGlobe
+                        ? []
+                        : [map.dragging, map.touchZoom, map.tapHold].filter(h => h?.enabled());
+                    handlers.forEach(h => h.disable());
+                    if (surfaceEl.setPointerCapture) {
+                        try {
+                            surfaceEl.setPointerCapture(e.pointerId);
+                        } catch (_err) {
+                            // ignore
+                        }
+                    }
+                    pointDrag = { id: e.pointerId, handlers, captureEl: surfaceEl, moved: false };
+                    editing = target.node;
+                    draft = target.value;
+                    renderMeasurement();
+                },
+                true
+            );
 
-        container.addEventListener(
-            'pointerup',
-            e => {
-                if (!open) return;
-                if (pointDrag) {
-                    if (e.pointerId === pointDrag.id) {
+            surfaceEl.addEventListener(
+                'pointermove',
+                e => {
+                    if (!open || !surfaceMatchesMode() || !lastPointer || e.pointerId !== lastPointer.id) return;
+                    if (Math.hypot(e.clientX - lastPointer.x, e.clientY - lastPointer.y) > (lastPointer.touch ? 10 : 4)) {
+                        lastPointer.dragged = true;
+                    }
+                    if (!pointDrag || pointDrag.id !== e.pointerId) return;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (!pointDrag.moved && Math.hypot(e.clientX - lastPointer.x, e.clientY - lastPointer.y) < 3) return;
+                    pointDrag.moved = true;
+                    const p = eventToLatLng(e, useGlobe);
+                    if (!p) return;
+                    const target = nearest(p, lastPointer.touch ? 26 : 15, useGlobe);
+                    drawEdit(target?.value || p);
+                    showHint(target?.value);
+                },
+                true
+            );
+
+            surfaceEl.addEventListener(
+                'pointerup',
+                e => {
+                    if (!open || !surfaceMatchesMode()) return;
+                    if (pointDrag) {
+                        if (e.pointerId === pointDrag.id) {
+                            e.preventDefault();
+                            e.stopImmediatePropagation();
+                            if (!pointDrag.moved) {
+                                finishPicking();
+                                return;
+                            }
+                            const p = eventToLatLng(e, useGlobe) || draft;
+                            if (!p) {
+                                finishPicking();
+                                return;
+                            }
+                            const target = nearest(p, lastPointer?.touch ? 26 : 15, useGlobe);
+                            commitEdit(target, target?.value || p);
+                        }
+                        return;
+                    }
+                    if (
+                        e.pointerType !== 'touch' ||
+                        !picking ||
+                        !lastPointer ||
+                        e.pointerId !== lastPointer.id ||
+                        lastPointer.dragged ||
+                        outsideMap(e) ||
+                        (!useGlobe && !map.dragging.enabled()) ||
+                        Math.hypot(e.clientX - lastPointer.x, e.clientY - lastPointer.y) > 10
+                    ) {
+                        return;
+                    }
+                    const p = eventToLatLng(e, useGlobe);
+                    if (!p) return;
+                    lastPointer.handled = true;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    selectPoint(p, nearest(p, 26, useGlobe));
+                },
+                true
+            );
+
+            surfaceEl.addEventListener('lostpointercapture', e => {
+                if (pointDrag && pointDrag.id === e.pointerId) finishPicking();
+            });
+
+            surfaceEl.addEventListener('pointercancel', e => {
+                if (lastPointer) lastPointer.dragged = true;
+                if (pointDrag && pointDrag.id === e.pointerId) finishPicking();
+            }, true);
+
+            surfaceEl.addEventListener(
+                'click',
+                e => {
+                    if (!open || !surfaceMatchesMode() || outsideMap(e)) return;
+                    if (window.isCustomSelecting && window.isCustomSelecting()) return;
+                    if (lastPointer?.handled) {
                         e.preventDefault();
                         e.stopImmediatePropagation();
-                        const p = map.mouseEventToLatLng(e);
-                        const target = nearest(p, lastPointer?.touch ? 26 : 15);
-                        commitEdit(target, target?.value || p);
+                        return;
                     }
-                    return;
-                }
-                if (
-                    e.pointerType !== 'touch' ||
-                    !picking ||
-                    !lastPointer ||
-                    e.pointerId !== lastPointer.id ||
-                    lastPointer.dragged ||
-                    outsideMap(e)
-                ) {
-                    return;
-                }
-                lastPointer.handled = true;
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                const p = map.mouseEventToLatLng(e);
-                selectPoint(p, nearest(p, 26));
-            },
-            true
-        );
-
-        container.addEventListener('pointercancel', () => {
-            if (pointDrag) finishPicking();
-        }, true);
-
-        container.addEventListener(
-            'click',
-            e => {
-                if (!open || outsideMap(e)) return;
-                if (window.isCustomSelecting && window.isCustomSelecting()) return;
-                if (lastPointer?.handled) {
-                    e.preventDefault();
-                    e.stopImmediatePropagation();
-                    return;
-                }
-                if (!e.detail || lastPointer?.dragged || !map.dragging.enabled()) return;
-                if (!picking) return;
-                const p = map.mouseEventToLatLng(e);
-                const target = nearest(p, lastPointer?.touch ? 26 : 15);
-                e.stopImmediatePropagation();
-                e.preventDefault();
-                selectPoint(p, target);
-            },
-            true
-        );
-
-        container.addEventListener(
-            'contextmenu',
-            e => {
-                if (!open || outsideMap(e)) return;
-                if (pointDrag) {
-                    e.preventDefault();
-                    return;
-                }
-                if (picking && activeRoute) {
-                    e.preventDefault();
-                    e.stopImmediatePropagation();
-                    finishPicking();
-                } else if (!picking && routes.length > 0) {
-                    e.preventDefault();
-                    e.stopImmediatePropagation();
-                    clearAllRoutes();
-                }
-            },
-            true
-        );
-
-        container.addEventListener(
-            'dblclick',
-            e => {
-                if (open && picking && !outsideMap(e)) {
+                    if (!e.detail || lastPointer?.dragged || (!useGlobe && !map.dragging.enabled())) return;
+                    if (!picking) return;
+                    const p = eventToLatLng(e, useGlobe);
+                    if (!p) return;
+                    const target = nearest(p, lastPointer?.touch ? 26 : 15, useGlobe);
                     e.stopImmediatePropagation();
                     e.preventDefault();
-                    finishPicking();
-                }
-            },
-            true
-        );
+                    selectPoint(p, target);
+                },
+                true
+            );
+
+            surfaceEl.addEventListener(
+                'contextmenu',
+                e => {
+                    if (!open || !surfaceMatchesMode() || outsideMap(e)) return;
+                    if (pointDrag) {
+                        e.preventDefault();
+                        return;
+                    }
+                    if (picking && activeRoute) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        finishPicking();
+                    } else if (!picking && routes.length > 0) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        clearAllRoutes();
+                    }
+                },
+                true
+            );
+
+            surfaceEl.addEventListener(
+                'dblclick',
+                e => {
+                    if (open && picking && surfaceMatchesMode() && !outsideMap(e)) {
+                        e.stopImmediatePropagation();
+                        e.preventDefault();
+                        finishPicking();
+                    }
+                },
+                true
+            );
+        }
+
+        function bindGlobeSurface(el) {
+            if (!el) return;
+            globeSurface = el;
+            bindInteractionSurface(el, true);
+            syncSurfaceClasses();
+        }
+
+        bindInteractionSurface(container, false);
+        const existingGlobeEl = (window.GlobeView && typeof window.GlobeView.getViewportEl === 'function'
+            ? window.GlobeView.getViewportEl()
+            : null) || document.getElementById('globeViewport');
+        if (existingGlobeEl) bindGlobeSurface(existingGlobeEl);
 
         btnToggle.addEventListener('click', () => setOpen(!open));
         btnResume?.addEventListener('click', () => {
@@ -791,6 +960,17 @@ function measureGeodesic(start, end) {
                 selectPoint(L.latLng(lat, lng), null);
             },
             finishRoute: finishPicking,
+            bindGlobeSurface,
+            getRenderData: () => ({
+                open,
+                picking,
+                routes,
+                editingNode: editing,
+                editingValue: editing ? (draft || editing.value) : null,
+                segments: committedSegments,
+                previewSegments,
+                snapTarget: currentSnapTarget,
+            }),
             refreshStyle: () => {
                 if (open) renderMeasurement();
             },

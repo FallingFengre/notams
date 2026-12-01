@@ -11,9 +11,62 @@ var customGroupColors = {};
 var visibleState = {};
 var originalPolygonStyles = {};
 
-var currentBasemapMode = 'dark'; // 'dark' | 'light' | 'satellite'
+var currentMapLayer = 'vector';  // 'vector' | 'satellite'
+var savedThemePref = 'system';   // 'system' | 'dark' | 'light'
+var currentTheme = 'dark';       // resolved: 'dark' | 'light'
+var currentBasemapMode = 'dark'; // derived: 'dark' | 'light' | 'satellite'
 var currentBaseLayer = null;
 var currentAnnoLayer = null;
+
+function getSystemTheme() {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+        return 'light';
+    }
+    return 'dark';
+}
+
+function readInitialThemePref() {
+    try {
+        const el = document.getElementById('uiSettings');
+        if (el && el.textContent) {
+            const parsed = JSON.parse(el.textContent);
+            const t = String(parsed?.theme || '').trim().toLowerCase();
+            if (t === 'light' || t === 'dark' || t === 'system') return t;
+        }
+    } catch (_e) {
+        // ignore invalid json
+    }
+    return 'system';
+}
+
+function persistThemePref(themePref) {
+    fetch('/api/ui_settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme: themePref }),
+    }).catch(() => {});
+}
+
+savedThemePref = readInitialThemePref();
+currentTheme = (savedThemePref === 'light' || savedThemePref === 'dark') ? savedThemePref : getSystemTheme();
+currentBasemapMode = currentTheme;
+document.body.setAttribute('data-theme', currentTheme);
+document.body.setAttribute('data-basemap', currentBasemapMode);
+
+if (window.matchMedia) {
+    const schemeQuery = window.matchMedia('(prefers-color-scheme: light)');
+    const onSchemeChange = () => {
+        if (savedThemePref === 'system' && map) {
+            currentTheme = getSystemTheme();
+            applyMapAndTheme(false);
+        }
+    };
+    if (typeof schemeQuery.addEventListener === 'function') {
+        schemeQuery.addEventListener('change', onSchemeChange);
+    } else if (typeof schemeQuery.addListener === 'function') {
+        schemeQuery.addListener(onSchemeChange);
+    }
+}
 
 var sitesVisible = true;
 var launchSiteMarkers = [];
@@ -92,89 +145,91 @@ const LAUNCH_SITES_DATA = [
     {
         id: 'jq',
         shortName: '酒泉',
+        location: '甘肃酒泉',
         name: '酒泉卫星发射中心',
-        code: 'JSLC · 东风航天城',
         lat: 40.96806,
         lng: 100.27806,
-        seaPort: false,
+        icon: '/statics/launch.png',
         url: 'https://baike.baidu.com/item/酒泉卫星发射中心',
-        desc: '中国创建最早、规模最大的综合型运载火箭与载人航天发射中心。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/酒泉卫星发射中心' target='_blank' rel='noopener'>酒泉卫星发射中心</a>（Jiuquan Satellite Launch Center，JSLC，又称东风航天城）</b>，是中国创建最早、规模最大的综合型导弹、卫星发射中心，也是中国目前唯一的载人航天发射场。",
     },
     {
         id: 'xc',
         shortName: '西昌',
+        location: '四川西昌',
         name: '西昌卫星发射中心',
-        code: 'XSLC · 四川凉山',
         lat: 28.24556,
         lng: 102.02667,
-        seaPort: false,
+        icon: '/statics/launch.png',
         url: 'https://baike.baidu.com/item/西昌卫星发射中心',
-        desc: '中国高轨地球同步轨道卫星、探月与北斗导航核心发射基地。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/西昌卫星发射中心' target='_blank' rel='noopener'>西昌卫星发射中心</a>（Xichang Satellite Launch Center，XSLC）</b>始建于1970年，于1982年交付使用，自1984年1月发射中国第一颗通信卫星以来，到如今已进行国内外卫星发射超过百次。",
     },
     {
         id: 'ty',
         shortName: '太原',
+        location: '山西太原',
         name: '太原卫星发射中心',
-        code: 'TSLC · 山西岢岚',
         lat: 38.84861,
         lng: 111.60778,
-        seaPort: false,
+        icon: '/statics/launch.png',
         url: 'https://baike.baidu.com/item/太原卫星发射中心',
-        desc: '中国太阳同步轨道气象、资源与商业遥感卫星主力发射基地。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/太原卫星发射中心' target='_blank' rel='noopener'>太原卫星发射中心</a>（Taiyuan Satellite Launch Center, TSLC）</b>，位于山西省忻州市岢岚县北18公里处，是中国试验卫星、应用卫星和运载火箭发射试验基地之一。",
     },
     {
         id: 'wc',
         shortName: '文昌',
+        location: '海南文昌',
         name: '文昌航天发射场',
-        code: 'WSLS · 海南文昌',
         lat: 19.610379,
         lng: 110.954996,
-        seaPort: false,
+        icon: '/statics/launch.png',
         url: 'https://baike.baidu.com/item/文昌航天发射场',
-        desc: '中国首座低纬度滨海大推力运载火箭与深空探测航天发射场。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/文昌航天发射场' target='_blank' rel='noopener'>文昌航天发射场</a>（Wenchang Spacecraft Launch Site, WSLS）</b>位于中国海南省文昌市，是中国首座滨海航天发射场，也是世界现有的少数低纬度航天发射场之一。",
     },
     {
         id: 'hncs',
         shortName: '海南商发',
+        location: '海南文昌',
         name: '海南商业航天发射场',
-        code: 'HCSLS · 海南文昌',
         lat: 19.592983,
         lng: 110.934836,
-        seaPort: false,
+        icon: '/statics/launch.png',
         url: 'https://baike.baidu.com/item/海南商业航天发射场',
-        desc: '中国首个市场化高密度商业航天发射场（一号/二号液体发射工位）。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/海南商业航天发射场' target='_blank' rel='noopener'>海南商业航天发射场</a>（Hainan Commercial Spacecraft Launch Site）</b>，是我国首个开工建设的商业航天发射场，由海南国际商业航天发射有限公司投建，致力于打造国际一流、市场化运营的航天发射场，进一步提升我国民商运载火箭发射能力。",
     },
     {
         id: 'hy',
         shortName: '东方航天港',
+        location: '山东海阳',
         name: '海阳东方航天港',
-        code: 'HOS · 山东海阳',
         lat: 36.688761,
         lng: 121.259377,
-        seaPort: true,
+        icon: '/statics/launch1.png',
         url: 'https://baike.baidu.com/item/中国东方航天港',
-        desc: '中国运载火箭海上机动发射母港与商业固体/液体海射总装基地。',
+        descHtml: "<b><a href='https://baike.baidu.com/item/中国东方航天港' target='_blank' rel='noopener'>海阳东方航天港</a>（Haiyang Oriental Spaceport）</b>是中国唯一一个运载火箭海上发射母港。",
     },
 ];
 
 const LANDING_ZONES_DATA = [
     {
         id: 'lz_zq3',
-        shortName: '民勤回收场(蓝箭)',
+        shortName: '蓝箭回收场',
+        location: '甘肃民勤',
         name: '蓝箭航天火箭回收着陆场',
-        code: 'LZ-ZQ3 · 甘肃民勤',
         lat: 38.445084,
         lng: 103.480743,
-        desc: '位于甘肃武威市民勤县，用于朱雀三号可重复使用液氧甲烷运载火箭一子级垂直回收。',
+        icon: '/statics/land1.png',
+        descHtml: "<b>蓝箭航天火箭回收着陆场</b>，位于甘肃武威市民勤县境内，是蓝箭航天用于其可回收运载火箭朱雀三号的着陆场。",
     },
     {
         id: 'lz_cz12a',
-        shortName: '民勤回收场(CZ-12A)',
-        name: 'CZ-12A 火箭回收着陆场',
-        code: 'LZ-12A · 甘肃民勤',
+        shortName: 'CZ-12A回收场',
+        location: '甘肃民勤',
+        name: 'CZ-12A火箭回收着陆场',
         lat: 39.043999,
         lng: 101.922999,
-        desc: '位于甘肃武威市民勤县，用于长征十二号甲等可重复使用运载火箭一子级回收试验。',
+        icon: '/statics/land2.png',
+        descHtml: "<b>CZ-12A火箭回收着陆场</b>，位于甘肃武威市民勤县境内，是用于CZ-12A等运载火箭一级回收的着陆场。",
     },
 ];
 
@@ -469,7 +524,9 @@ const AeroGeo = {
 
     formatDecimal(lat, lng) {
         let normLng = ((lng + 180) % 360 + 360) % 360 - 180;
-        return `${lat.toFixed(4)}°, ${normLng.toFixed(4)}°`;
+        const ns = lat >= 0 ? 'N' : 'S';
+        const ew = normLng >= 0 ? 'E' : 'W';
+        return `${Math.abs(lat).toFixed(4)}°${ns}, ${Math.abs(normLng).toFixed(4)}°${ew}`;
     },
 
     extractFir(rawMessage, code) {
@@ -587,6 +644,28 @@ const AeroGeo = {
         };
     },
 
+    formatBjtRange(startMs, endMs, includeTz = true) {
+        function parts(ms) {
+            const d = new Date(ms + 8 * 3600 * 1000);
+            return {
+                y: d.getUTCFullYear(),
+                m: d.getUTCMonth() + 1,
+                d: d.getUTCDate(),
+                hm: `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`,
+            };
+        }
+        const s = parts(startMs);
+        const e = parts(endMs);
+        const tz = includeTz ? ' (UTC+8)' : '';
+        if (s.y === e.y && s.m === e.m && s.d === e.d) {
+            return `${s.y}年${s.m}月${s.d}日 ${s.hm} ~ ${e.hm}${tz}`;
+        }
+        if (s.y === e.y) {
+            return `${s.y}年${s.m}月${s.d}日 ${s.hm} ~ ${e.m}月${e.d}日 ${e.hm}${tz}`;
+        }
+        return `${s.y}年${s.m}月${s.d}日 ${s.hm} ~ ${e.y}年${e.m}月${e.d}日 ${e.hm}${tz}`;
+    },
+
     parseUtcWindows(timeStr) {
         if (!timeStr || timeStr === 'null' || timeStr === 'undefined') return [];
         const monthMap = {
@@ -596,24 +675,6 @@ const AeroGeo = {
         const out = [];
         const segments = String(timeStr).split(';');
         const re = /(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})\s+UNTIL\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})/;
-
-        function fmtBjt(ms) {
-            const d = new Date(ms + 8 * 3600 * 1000);
-            const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-            const da = String(d.getUTCDate()).padStart(2, '0');
-            const hh = String(d.getUTCHours()).padStart(2, '0');
-            const mm = String(d.getUTCMinutes()).padStart(2, '0');
-            return { y: d.getUTCFullYear(), md: `${mo}-${da}`, hm: `${hh}:${mm}` };
-        }
-
-        function fmtUtc(ms) {
-            const d = new Date(ms);
-            const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-            const da = String(d.getUTCDate()).padStart(2, '0');
-            const hh = String(d.getUTCHours()).padStart(2, '0');
-            const mm = String(d.getUTCMinutes()).padStart(2, '0');
-            return { md: `${mo}-${da}`, hm: `${hh}:${mm}Z` };
-        }
 
         for (const seg of segments) {
             const m = seg.trim().match(re);
@@ -626,20 +687,72 @@ const AeroGeo = {
             const endMs = Date.UTC(+y2, mo2, +d2, +h2, +m2);
             if (isNaN(startMs) || isNaN(endMs) || startMs <= 0) continue;
 
-            const sb = fmtBjt(startMs);
-            const eb = fmtBjt(endMs);
-            const su = fmtUtc(startMs);
-            const eu = fmtUtc(endMs);
-            const bjtCompact = sb.md === eb.md
-                ? `${sb.md} ${sb.hm}~${eb.hm} UTC+8`
-                : `${sb.md} ${sb.hm} ~ ${eb.md} ${eb.hm} UTC+8`;
-            const utcCompact = su.md === eu.md
-                ? `${su.md} ${su.hm}~${eu.hm}`
-                : `${su.md} ${su.hm} ~ ${eu.md} ${eu.hm}`;
-
-            out.push({ startMs, endMs, bjtCompact, utcCompact });
+            const bjtFull = this.formatBjtRange(startMs, endMs, true);
+            const bjtShort = this.formatBjtRange(startMs, endMs, false);
+            out.push({ startMs, endMs, bjtCompact: bjtFull, bjtShort });
         }
         return out;
+    },
+
+    formatCountdown(startMs, endMs, nowMs = Date.now()) {
+        if (!startMs || !endMs || isNaN(startMs) || isNaN(endMs)) {
+            return { state: 'unknown', badgeText: '时间待定', badgeClass: 'win-expired', sortRank: 3, sortTimeMs: Infinity };
+        }
+        if (nowMs < startMs) {
+            const diffSec = Math.max(0, Math.floor((startMs - nowMs) / 1000));
+            if (diffSec <= 24 * 3600) {
+                const hh = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+                const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+                const ss = String(diffSec % 60).padStart(2, '0');
+                return {
+                    state: 'soon',
+                    badgeText: `T-${hh}:${mm}:${ss}`,
+                    badgeClass: 'win-soon',
+                    sortRank: 1,
+                    sortTimeMs: startMs,
+                };
+            }
+            const days = Math.floor(diffSec / 86400);
+            const hours = Math.floor((diffSec % 86400) / 3600);
+            return {
+                state: 'upcoming',
+                badgeText: `T-${days}d ${String(hours).padStart(2, '0')}h`,
+                badgeClass: 'win-upcoming',
+                sortRank: 2,
+                sortTimeMs: startMs,
+            };
+        }
+        if (nowMs <= endMs) {
+            const elapSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+            if (elapSec < 24 * 3600) {
+                const hh = String(Math.floor(elapSec / 3600)).padStart(2, '0');
+                const mm = String(Math.floor((elapSec % 3600) / 60)).padStart(2, '0');
+                const ss = String(elapSec % 60).padStart(2, '0');
+                return {
+                    state: 'active',
+                    badgeText: `T+${hh}:${mm}:${ss}`,
+                    badgeClass: 'win-active',
+                    sortRank: 0,
+                    sortTimeMs: startMs,
+                };
+            }
+            const days = Math.floor(elapSec / 86400);
+            const hours = Math.floor((elapSec % 86400) / 3600);
+            return {
+                state: 'active',
+                badgeText: `T+${days}d ${String(hours).padStart(2, '0')}h`,
+                badgeClass: 'win-active',
+                sortRank: 0,
+                sortTimeMs: startMs,
+            };
+        }
+        return {
+            state: 'expired',
+            badgeText: '已结束',
+            badgeClass: 'win-expired',
+            sortRank: 4,
+            sortTimeMs: -endMs,
+        };
     },
 
     evaluateWindowState(windows, nowMs = Date.now()) {
@@ -656,62 +769,84 @@ const AeroGeo = {
         }
 
         const sorted = windows.slice().sort((a, b) => a.startMs - b.startMs);
-        const activeWin = sorted.find(w => nowMs >= w.startMs && nowMs <= w.endMs);
-        if (activeWin) {
-            const remSec = Math.max(0, Math.floor((activeWin.endMs - nowMs) / 1000));
-            const hh = String(Math.floor(remSec / 3600)).padStart(2, '0');
-            const mm = String(Math.floor((remSec % 3600) / 60)).padStart(2, '0');
-            const ss = String(remSec % 60).padStart(2, '0');
-            return {
-                state: 'active',
-                badgeText: `● 生效中 · 剩 ${hh}:${mm}:${ss}`,
-                badgeClass: 'win-active',
-                sortRank: 0,
-                sortTimeMs: activeWin.startMs,
-                activeOrNextWin: activeWin,
-                altCount: Math.max(0, sorted.length - 1),
-            };
-        }
-
-        const nextWin = sorted.find(w => w.startMs > nowMs);
-        if (nextWin) {
-            const diffSec = Math.max(0, Math.floor((nextWin.startMs - nowMs) / 1000));
-            if (diffSec <= 24 * 3600) {
-                const hh = String(Math.floor(diffSec / 3600)).padStart(2, '0');
-                const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
-                const ss = String(diffSec % 60).padStart(2, '0');
-                return {
-                    state: 'soon',
-                    badgeText: `T-${hh}:${mm}:${ss}`,
-                    badgeClass: 'win-soon',
-                    sortRank: 1,
-                    sortTimeMs: nextWin.startMs,
-                    activeOrNextWin: nextWin,
-                    altCount: Math.max(0, sorted.length - 1),
-                };
-            }
-            const days = Math.floor(diffSec / 86400);
-            const hours = Math.floor((diffSec % 86400) / 3600);
-            return {
-                state: 'upcoming',
-                badgeText: `待生效 · T-${days}d ${String(hours).padStart(2, '0')}h`,
-                badgeClass: 'win-upcoming',
-                sortRank: 2,
-                sortTimeMs: nextWin.startMs,
-                activeOrNextWin: nextWin,
-                altCount: Math.max(0, sorted.length - 1),
-            };
-        }
-
-        const lastWin = sorted[sorted.length - 1];
+        const targetWin =
+            sorted.find(w => nowMs >= w.startMs && nowMs <= w.endMs) ||
+            sorted.find(w => w.startMs > nowMs) ||
+            sorted[sorted.length - 1];
+        const cd = this.formatCountdown(targetWin.startMs, targetWin.endMs, nowMs);
         return {
-            state: 'expired',
-            badgeText: '已结束',
-            badgeClass: 'win-expired',
-            sortRank: 4,
-            sortTimeMs: -lastWin.endMs,
-            activeOrNextWin: sorted[0],
+            ...cd,
+            activeOrNextWin: targetWin,
             altCount: Math.max(0, sorted.length - 1),
+        };
+    },
+
+    // Derive consensus core launch window from a cluster of notices whose windows
+    // may include both coarse early multi-day notices and tightly-timed downrange stages.
+    computeGroupWindow(zones, nowMs = Date.now()) {
+        const picked = [];
+        for (const z of zones) {
+            if (!z.windows || !z.windows.length) continue;
+            const sorted = z.windows.slice().sort((a, b) => a.startMs - b.startMs);
+            const w =
+                sorted.find(x => nowMs >= x.startMs && nowMs <= x.endMs) ||
+                sorted.find(x => x.startMs > nowMs) ||
+                sorted[sorted.length - 1];
+            if (w && w.startMs > 0 && w.endMs >= w.startMs) {
+                picked.push({
+                    startMs: w.startMs,
+                    endMs: w.endMs,
+                    durationMs: Math.max(60 * 1000, w.endMs - w.startMs),
+                    expired: w.endMs < nowMs,
+                });
+            }
+        }
+        if (picked.length === 0) {
+            return {
+                coreStartMs: 0,
+                coreEndMs: 0,
+                envelopeStartMs: 0,
+                envelopeEndMs: 0,
+                hasCoarseEnvelope: false,
+                summaryText: '时间待定',
+                winState: this.formatCountdown(0, 0, nowMs),
+                altCount: 0,
+            };
+        }
+
+        // Prefer non-expired windows when the group has any active/upcoming notices
+        const livePicked = picked.filter(w => !w.expired);
+        const working = livePicked.length > 0 ? livePicked : picked;
+
+        const envelopeStartMs = Math.min(...working.map(w => w.startMs));
+        const envelopeEndMs = Math.max(...working.map(w => w.endMs));
+
+        // Filter out coarse early multi-day windows relative to the tightest notice(s)
+        const minDur = Math.min(...working.map(w => w.durationMs));
+        const tightThreshold = Math.max(minDur * 1.8, minDur + 45 * 60 * 1000);
+        const precise = working.filter(w => w.durationMs <= tightThreshold);
+
+        // Liftoff opens at the earliest start among precise notices (stage 1 opens first,
+        // downrange zones open minutes later); closes at earliest end if overlapping.
+        const coreStartMs = Math.min(...precise.map(w => w.startMs));
+        const minPreciseEnd = Math.min(...precise.map(w => w.endMs));
+        const maxPreciseEnd = Math.max(...precise.map(w => w.endMs));
+        const coreEndMs = minPreciseEnd > coreStartMs ? minPreciseEnd : maxPreciseEnd;
+
+        const hasCoarseEnvelope =
+            envelopeStartMs < coreStartMs - 15 * 60 * 1000 ||
+            envelopeEndMs > coreEndMs + 15 * 60 * 1000;
+
+        const altCount = Math.max(0, ...zones.map(z => Math.max(0, (z.windows?.length || 0) - 1)));
+        return {
+            coreStartMs,
+            coreEndMs,
+            envelopeStartMs,
+            envelopeEndMs,
+            hasCoarseEnvelope,
+            summaryText: this.formatBjtRange(coreStartMs, coreEndMs, true),
+            winState: this.formatCountdown(coreStartMs, coreEndMs, nowMs),
+            altCount,
         };
     },
 
@@ -981,17 +1116,13 @@ function zoneGroupBounds(extent) {
 
 function locateZoneGroup(layers) {
     const extent = AeroGeo.computeZoneExtent(layers.flatMap(layer => layer._hudMeta.latlngs));
-    if (extent.isIntercontinental && window.GlobeView) {
+    if (window.GlobeView?.isActive()) {
         window.GlobeView.flyToZoneExtent(extent);
         return;
     }
     const bounds = zoneGroupBounds(extent);
     const options = getHudFitOptions(7);
-    if (window.GlobeView?.isActive()) {
-        window.GlobeView.diveTo2DBounds(bounds, options);
-    } else {
-        map.flyToBounds(bounds, options);
-    }
+    map.flyToBounds(bounds, options);
 }
 
 function getHudPopupAutoPanPadding() {
@@ -1032,21 +1163,38 @@ function makeMap() {
     L.control.scale({ metric: true, imperial: false, position: 'bottomright' }).addTo(map);
     L.control.attribution({
         position: 'bottomright',
-        prefix: 'NOTAMS 航图态势台 | <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>',
+        prefix: 'NOTAM落区绘制工具 by 叁点壹肆壹伍 | <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>',
     }).addTo(map);
 
-    setBasemapMode('dark', true);
+    applyMapAndTheme(true);
     siteInit();
     initCursorReadout();
 }
 
-function setBasemapMode(mode, isInitial = false) {
-    if (!['dark', 'light', 'satellite'].includes(mode)) return;
+function syncThemeUi() {
+    document.body.setAttribute('data-theme', currentTheme);
+    const btn = document.getElementById('btnToggleTheme');
+    const sun = document.getElementById('themeIconSun');
+    const moon = document.getElementById('themeIconMoon');
+    const isLight = currentTheme === 'light';
+    if (btn) {
+        btn.setAttribute('aria-pressed', String(isLight));
+        const tip = isLight ? '切换暗黑模式 (快捷键 T)' : '切换明亮模式 (快捷键 T)';
+        btn.title = tip;
+        btn.setAttribute('aria-label', tip);
+    }
+    if (sun) sun.style.display = isLight ? 'none' : 'inline-block';
+    if (moon) moon.style.display = isLight ? 'inline-block' : 'none';
+}
+
+function applyMapAndTheme(isInitial = false) {
+    const mode = currentMapLayer === 'satellite' ? 'satellite' : currentTheme;
     currentBasemapMode = mode;
     document.body.setAttribute('data-basemap', mode);
+    syncThemeUi();
 
-    document.querySelectorAll('.dock-seg-btn[data-basemap]').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.basemap === mode);
+    document.querySelectorAll('.dock-seg-btn[data-layer]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.layer === currentMapLayer);
     });
 
     if (currentBaseLayer) {
@@ -1089,88 +1237,109 @@ function setBasemapMode(mode, isInitial = false) {
         if (window.GlobeView) {
             window.GlobeView.requestRender();
         }
+        map.fire('basemapchange', { mode, layer: currentMapLayer, theme: currentTheme });
     }
 }
 
+function setMapLayer(layer, isInitial = false) {
+    if (!['vector', 'satellite'].includes(layer)) return;
+    currentMapLayer = layer;
+    applyMapAndTheme(isInitial);
+}
+
+function setThemeMode(theme, isInitial = false, persist = true) {
+    if (!['dark', 'light'].includes(theme)) return;
+    currentTheme = theme;
+    if (!isInitial && persist) {
+        savedThemePref = theme;
+        persistThemePref(theme);
+    }
+    applyMapAndTheme(isInitial);
+}
+
+function toggleThemeMode() {
+    setThemeMode(currentTheme === 'dark' ? 'light' : 'dark', false, true);
+}
+
+function setBasemapMode(mode, isInitial = false) {
+    if (!['dark', 'light', 'satellite'].includes(mode)) return;
+    if (mode === 'satellite') {
+        currentMapLayer = 'satellite';
+    } else {
+        currentMapLayer = 'vector';
+        currentTheme = mode;
+        if (!isInitial) {
+            savedThemePref = mode;
+            persistThemePref(mode);
+        }
+    }
+    applyMapAndTheme(isInitial);
+}
+
 function initCursorReadout() {
-    const dmsEl = document.getElementById('coordDms');
     const decEl = document.getElementById('coordDec');
-    const tagEl = document.getElementById('coordModeTag');
     const btn = document.getElementById('coordReadout');
 
-    function renderCoord(latlng, modeLabel) {
-        if (!latlng || !dmsEl || !decEl) return;
+    function renderCoord(latlng) {
+        if (!latlng || !decEl) return;
         lastCursorLatLng = latlng;
-        if (tagEl) tagEl.textContent = modeLabel;
-        dmsEl.textContent = AeroGeo.formatDMS(latlng.lat, latlng.lng);
         decEl.textContent = AeroGeo.formatDecimal(latlng.lat, latlng.lng);
     }
 
-    renderCoord(map.getCenter(), 'CTR');
+    renderCoord(map.getCenter());
 
-    map.on('mousemove', e => renderCoord(e.latlng, 'PTR'));
-    map.on('mouseout', () => renderCoord(map.getCenter(), 'CTR'));
+    map.on('mousemove', e => renderCoord(e.latlng));
     map.on('moveend', () => {
-        if (tagEl && tagEl.textContent === 'CTR') {
-            renderCoord(map.getCenter(), 'CTR');
-        }
+        if (!lastCursorLatLng) renderCoord(map.getCenter());
     });
 
     if (btn) {
         btn.addEventListener('click', () => {
             const pt = lastCursorLatLng || map.getCenter();
-            const text = `${AeroGeo.formatDMS(pt.lat, pt.lng)} (${AeroGeo.formatDecimal(pt.lat, pt.lng)})`;
-            handleCopy(text, '经纬度坐标');
+            handleCopy(AeroGeo.formatDecimal(pt.lat, pt.lng), '经纬度坐标');
         });
     }
 }
 
 // ==========================================================================
-// High-DPI Vector SVG Launch Sites & Recovery Landing Zones
+// Launch Sites & Recovery Landing Zones (Original Icons Centered on Target)
 // ==========================================================================
 
-function createSiteSvgHtml(label, kind = 'launch') {
-    const accent = kind === 'landing' ? '#34d399' : kind === 'seaport' ? '#38bdf8' : '#22d3ee';
-    const innerGlyph = kind === 'landing'
-        ? `<circle cx="16" cy="16" r="4.2" stroke="${accent}" stroke-width="1.8" fill="none"/>
-           <path d="M16 7v4M16 21v4M7 16h4M21 16h4" stroke="${accent}" stroke-width="1.6" stroke-linecap="round"/>`
-        : `<path d="M16 7.2L20.2 21.2L16 18.4L11.8 21.2L16 7.2Z" fill="#f8fafc" stroke="${accent}" stroke-width="1.2" stroke-linejoin="round"/>`;
-
-    const labelCls = kind === 'landing' ? 'site-pin-label landing-label' : 'site-pin-label';
+function buildSitePopupHtml(site) {
     return `
-        <div class="site-pin-wrap">
-            <svg class="site-pin-svg" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <circle cx="16" cy="16" r="13" fill="rgba(8, 13, 24, 0.86)" stroke="${accent}" stroke-width="1.5" stroke-opacity="0.85"/>
-                <circle cx="16" cy="16" r="9.8" stroke="${accent}" stroke-width="0.9" stroke-opacity="0.35" stroke-dasharray="2.5 2.5"/>
-                ${innerGlyph}
-            </svg>
-            <span class="${labelCls}">${label}</span>
+        <div class="hud-popup-card site-popup-card">
+            <div class="hud-popup-head">
+                <span class="hud-popup-code">${escapeHtmlSafe(site.location || site.name)}</span>
+            </div>
+            <div class="site-popup-desc">${site.descHtml}</div>
         </div>
     `;
 }
 
-function buildSitePopupHtml(site, isLanding = false) {
-    const roleTag = isLanding ? '一子级回收着陆场' : site.seaPort ? '海上发射母港' : '航天发射场';
-    const roleClass = isLanding ? 'src-manual' : 'src-faa';
-    const dms = AeroGeo.formatDMS(site.lat, site.lng);
+function buildHainanMergedPopupHtml(wc, hncs) {
     return `
-        <div class="hud-popup-card">
+        <div class="hud-popup-card site-popup-card">
             <div class="hud-popup-head">
-                <span class="hud-popup-code">${site.name}</span>
-                <span class="src-pill ${roleClass}">${roleTag}</span>
+                <span class="hud-popup-code">海南文昌</span>
             </div>
-            <div class="hud-popup-section">
-                <div class="hud-sec-label">
-                    <span>${site.code}</span>
-                    ${site.url ? `<a href="${site.url}" target="_blank" rel="noopener">百科详情 ↗</a>` : ''}
-                </div>
-                <div class="hud-time-box">
-                    <div>${site.desc}</div>
-                    <div class="hud-time-utc mono-num">坐标：${dms}</div>
-                </div>
+            <div class="site-popup-desc">
+                <div>${wc.descHtml}</div>
+                <div style="margin-top:8px;">${hncs.descHtml}</div>
             </div>
         </div>
     `;
+}
+
+function createSiteIcon(iconUrl, size, className = '') {
+    const half = Math.round(size / 2);
+    const opts = {
+        iconUrl,
+        iconSize: [size, size],
+        iconAnchor: [half, half],
+        popupAnchor: [0, -half - 4],
+    };
+    if (className) opts.className = className;
+    return L.icon(opts);
 }
 
 function siteInit() {
@@ -1179,18 +1348,12 @@ function siteInit() {
 
     LAUNCH_SITES_DATA.forEach(site => {
         if (site.id === 'wc' || site.id === 'hncs') return;
-        const icon = L.divIcon({
-            className: 'aero-site-marker',
-            html: createSiteSvgHtml(site.shortName, site.seaPort ? 'seaport' : 'launch'),
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -14],
-        });
-        const marker = worldMarker([site.lat, site.lng], { icon }).bindPopup(buildSitePopupHtml(site, false), {
+        const icon = createSiteIcon(site.icon || '/statics/launch.png', 22);
+        const marker = worldMarker([site.lat, site.lng], { icon }).bindPopup(buildSitePopupHtml(site), {
             className: 'hud-map-popup',
             maxWidth: 320,
         });
-        if (sitesVisible) marker.addTo(map);
+        marker.addTo(map);
         launchSiteMarkers.push(marker);
     });
 
@@ -1198,18 +1361,12 @@ function siteInit() {
     map.on('zoomend', updateHainanSitesDisplay);
 
     LANDING_ZONES_DATA.forEach(lz => {
-        const icon = L.divIcon({
-            className: 'aero-site-marker',
-            html: createSiteSvgHtml(lz.shortName, 'landing'),
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -14],
-        });
-        const marker = worldMarker([lz.lat, lz.lng], { icon }).bindPopup(buildSitePopupHtml(lz, true), {
+        const icon = createSiteIcon(lz.icon || '/statics/land1.png', 20, 'landing-zone-icon');
+        const marker = worldMarker([lz.lat, lz.lng], { icon }).bindPopup(buildSitePopupHtml(lz), {
             className: 'hud-map-popup',
             maxWidth: 320,
         });
-        if (sitesVisible) marker.addTo(map);
+        marker.addTo(map);
         landingZoneMarkers.push(marker);
     });
 }
@@ -1222,55 +1379,26 @@ function initHainanSites() {
     const cLat = (wc.lat + hncs.lat) / 2;
     const cLng = (wc.lng + hncs.lng) / 2;
 
-    const mergedPopup = `
-        <div class="hud-popup-card">
-            <div class="hud-popup-head">
-                <span class="hud-popup-code">文昌航天发射场群</span>
-                <span class="src-pill src-faa">国家 + 商业双场区</span>
-            </div>
-            <div class="hud-popup-section">
-                <div class="hud-sec-label">
-                    <span>WSLS & HCSLS · 放大地图可查看独立工位</span>
-                    <a href="${wc.url}" target="_blank" rel="noopener">文昌百科 ↗</a>
-                </div>
-                <div class="hud-time-box">
-                    <div><b>文昌航天发射场：</b>${wc.desc}</div>
-                    <div style="margin-top:5px;"><b>海南商业航天发射场：</b>${hncs.desc}</div>
-                    <div class="hud-time-utc mono-num">中心：${AeroGeo.formatDMS(cLat, cLng)}</div>
-                </div>
-            </div>
-        </div>
-    `;
-
     hainanMergedMarker = worldMarker([cLat, cLng], {
-        icon: L.divIcon({
-            className: 'aero-site-marker',
-            html: createSiteSvgHtml('文昌发射场群', 'launch'),
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -14],
-        }),
-    }).bindPopup(mergedPopup, { className: 'hud-map-popup', maxWidth: 330 });
+        icon: createSiteIcon('/statics/launch.png', 22),
+    }).bindPopup(buildHainanMergedPopupHtml(wc, hncs), {
+        className: 'hud-map-popup',
+        maxWidth: 330,
+    });
 
     const wcMarker = worldMarker([wc.lat, wc.lng], {
-        icon: L.divIcon({
-            className: 'aero-site-marker',
-            html: createSiteSvgHtml(wc.shortName, 'launch'),
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -14],
-        }),
-    }).bindPopup(buildSitePopupHtml(wc, false), { className: 'hud-map-popup', maxWidth: 320 });
+        icon: createSiteIcon(wc.icon || '/statics/launch.png', 22),
+    }).bindPopup(buildSitePopupHtml(wc), {
+        className: 'hud-map-popup',
+        maxWidth: 320,
+    });
 
     const hncsMarker = worldMarker([hncs.lat, hncs.lng], {
-        icon: L.divIcon({
-            className: 'aero-site-marker',
-            html: createSiteSvgHtml(hncs.shortName, 'launch'),
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -14],
-        }),
-    }).bindPopup(buildSitePopupHtml(hncs, false), { className: 'hud-map-popup', maxWidth: 320 });
+        icon: createSiteIcon(hncs.icon || '/statics/launch.png', 22),
+    }).bindPopup(buildSitePopupHtml(hncs), {
+        className: 'hud-map-popup',
+        maxWidth: 320,
+    });
 
     hainanSeparateMarkers = [wcMarker, hncsMarker];
     updateHainanSitesDisplay();
@@ -1278,11 +1406,6 @@ function initHainanSites() {
 
 function updateHainanSitesDisplay() {
     if (!map) return;
-    if (!sitesVisible) {
-        if (hainanMergedMarker && map.hasLayer(hainanMergedMarker)) map.removeLayer(hainanMergedMarker);
-        hainanSeparateMarkers.forEach(m => m && map.hasLayer(m) && map.removeLayer(m));
-        return;
-    }
 
     const ZOOM_THRESHOLD = 10;
     if (map.getZoom() >= ZOOM_THRESHOLD) {
@@ -1296,28 +1419,6 @@ function updateHainanSitesDisplay() {
         });
         if (hainanMergedMarker && !map.hasLayer(hainanMergedMarker)) hainanMergedMarker.addTo(map);
     }
-}
-
-function setSitesVisibility(visible) {
-    sitesVisible = Boolean(visible);
-    launchSiteMarkers.forEach(m => {
-        if (!m) return;
-        if (sitesVisible) {
-            if (!map.hasLayer(m)) m.addTo(map);
-        } else if (map.hasLayer(m)) {
-            map.removeLayer(m);
-        }
-    });
-    landingZoneMarkers.forEach(m => {
-        if (!m) return;
-        if (sitesVisible) {
-            if (!map.hasLayer(m)) m.addTo(map);
-        } else if (map.hasLayer(m)) {
-            map.removeLayer(m);
-        }
-    });
-    updateHainanSitesDisplay();
-    if (window.GlobeView) window.GlobeView.requestRender();
 }
 
 // ==========================================================================
@@ -1335,14 +1436,14 @@ function parseCoordinatesToPoints(coordStr) {
 
 function getSourceMeta(source) {
     const mapInfo = {
-        DAIP: { label: 'DAIP 航警', pillClass: 'src-daip', kind: 'aero', dashArray: null, url: 'https://www.daip.jcs.mil/daip/mobile/index' },
-        FNS_NOTAM: { label: 'FAA 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
-        DINS: { label: 'DINS 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
-        ICAO_NOTAM: { label: 'ICAO 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: '' },
+        DAIP: { label: 'NOTAM 航警', pillClass: 'src-daip', kind: 'aero', dashArray: null, url: 'https://www.daip.jcs.mil/daip/mobile/index' },
+        FNS_NOTAM: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
+        DINS: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
+        ICAO_NOTAM: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: '' },
         MSA_NAV: { label: '海事局 MSA', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF' },
         MSI_NAV: { label: 'NGA 海事', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://msi.nga.mil/' },
-        ARCHIVE: { label: '历史归档', pillClass: 'src-archive', kind: 'archive', dashArray: '6, 5', url: 'https://notams.aim.faa.gov/notamSearch/' },
-        MANUAL: { label: '手动绘区', pillClass: 'src-manual', kind: 'aero', dashArray: null, url: '' },
+        ARCHIVE: { label: '历史航警', pillClass: 'src-archive', kind: 'archive', dashArray: '6, 5', url: 'https://notams.aim.faa.gov/notamSearch/' },
+        MANUAL: { label: '手动绘制', pillClass: 'src-manual', kind: 'aero', dashArray: null, url: '' },
     };
     return mapInfo[source] || mapInfo.DAIP;
 }

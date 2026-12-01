@@ -404,6 +404,7 @@ def test_window_boundaries_and_exports(cached_map):
         data = page.evaluate("dict")
         page.route("**/fetch?force=1", lambda r: r.fulfill(json={**data, "ERRORS":{"DAIP":"test failure"}}))
         page.evaluate("refetchData(true)")
-        assert page.locator("#statusLabel").inner_text() == "DEGRADED"
+        page.locator(".hud-toast.toast-warning").filter(has_text="DAIP").last.wait_for(state="visible")
+        assert page.locator("#statusLabel").count() == 0
         assert not errors
         browser.close()
