@@ -51,7 +51,7 @@ async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = fa
     const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
     const dataURL = outCanvas.toDataURL(mime, format === 'jpeg' ? 0.92 : 1.0);
 
-    if (window.pywebview) {
+    if (window.pywebview || window.__NOTAMS_NATIVE_WINDOW__) {
         try {
             const resp = await fetch('/save_image', {
                 method: 'POST',

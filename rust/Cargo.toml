@@ -1,0 +1,46 @@
+[package]
+name = "notams-core"
+version = "2.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust core service and native desktop shell for NOTAMS aerospace drop-zone visualization"
+
+[[bin]]
+name = "notams"
+path = "src/main.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tao", "dep:wry", "dep:rfd"]
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fancy-regex = "0.14"
+html-escape = "0.2"
+mime_guess = "2"
+open = "5"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "cookies", "gzip", "deflate"] }
+scraper = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+unicode-normalization = "0.1"
+
+# Optional native desktop window & native file save dialog (MIT / Apache-2.0)
+tao = { version = "0.31", optional = true }
+wry = { version = "0.48", optional = true }
+rfd = { version = "0.15", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
