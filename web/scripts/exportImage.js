@@ -62,7 +62,8 @@ async function saveOrDownloadCanvas(outCanvas, format, quality, isGlobeMode = fa
             if (!resp.ok || res.error) {
                 showNotification('保存失败：' + (res.error || 'HTTP ' + resp.status), 'error');
             } else if (res.success) {
-                showNotification(`态势图已保存至 ${res.filePath}`, 'success');
+                const clipNote = res.copied_to_clipboard ? '（已同步复制到剪贴板）' : '';
+                showNotification(`态势图已保存至 ${res.filePath}${clipNote}`, 'success');
             } else if (res.fallback_download) {
                 triggerBrowserDownload(dataURL, fileName);
                 showNotification(`已交给系统下载：${fileName}`, 'info');

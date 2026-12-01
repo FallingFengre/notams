@@ -97,6 +97,65 @@ def build_rust_binary(headless: bool = False) -> Path:
     return binary
 
 
+def _build_macos_icns(ico_path: Path, icns_dst: Path) -> bool:
+    """Generate a multi-resolution macOS .icns icon from icon.ico using sips + iconutil."""
+    sips = shutil.which("sips")
+    iconutil = shutil.which("iconutil")
+    if not ico_path.is_file() or not sips or not iconutil:
+        return False
+    iconset_dir = BUILD_DIR / "NOTAMS.iconset"
+    if iconset_dir.exists():
+        shutil.rmtree(iconset_dir)
+    iconset_dir.mkdir(parents=True, exist_ok=True)
+    base_png = BUILD_DIR / "notams_icon_base.png"
+    try:
+        # Convert icon.ico -> base PNG (sips handles .ico natively on macOS)
+        res = subprocess.run(
+            [sips, "-s", "format", "png", str(ico_path), "--out", str(base_png)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 or not base_png.is_file():
+            # Fallback to Pillow if available
+            from PIL import Image
+
+            with Image.open(ico_path) as im:
+                im.convert("RGBA").save(base_png, "PNG")
+
+        sizes = [
+            (16, "icon_16x16.png"),
+            (32, "icon_16x16@2x.png"),
+            (32, "icon_32x32.png"),
+            (64, "icon_32x32@2x.png"),
+            (128, "icon_128x128.png"),
+            (256, "icon_128x128@2x.png"),
+            (256, "icon_256x256.png"),
+            (512, "icon_256x256@2x.png"),
+            (512, "icon_512x512.png"),
+            (1024, "icon_512x512@2x.png"),
+        ]
+        for px, fname in sizes:
+            subprocess.run(
+                [sips, "-z", str(px), str(px), str(base_png), "--out", str(iconset_dir / fname)],
+                check=True,
+                capture_output=True,
+            )
+        icns_dst.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [iconutil, "-c", "icns", str(iconset_dir), "-o", str(icns_dst)],
+            check=True,
+            capture_output=True,
+        )
+        return icns_dst.is_file()
+    except Exception as exc:
+        print(f"[警告] 生成 macOS .icns 图标失败，将保留默认图标: {exc}")
+        return False
+    finally:
+        shutil.rmtree(iconset_dir, ignore_errors=True)
+        if base_png.exists():
+            base_png.unlink(missing_ok=True)
+
+
 def build_macos_bundle(binary: Path, arch: str, no_archive: bool) -> list[Path]:
     version = _read_version()
     app_dir = DIST_DIR / "NOTAMS-Rust.app"
@@ -116,6 +175,8 @@ def build_macos_bundle(binary: Path, arch: str, no_archive: bool) -> list[Path]:
     _copy_shared_assets(res_dir)
     _write_config(res_dir / "config.ini", browser_mode=False)
 
+    has_icns = _build_macos_icns(PROJECT_ROOT / "icon.ico", res_dir / "NOTAMS.icns")
+
     plist = {
         "CFBundleName": "NOTAMS",
         "CFBundleDisplayName": "NOTAMS 航图态势台",
@@ -127,6 +188,8 @@ def build_macos_bundle(binary: Path, arch: str, no_archive: bool) -> list[Path]:
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "12.0",
     }
+    if has_icns:
+        plist["CFBundleIconFile"] = "NOTAMS"
     with open(contents / "Info.plist", "wb") as f:
         plistlib.dump(plist, f)
 

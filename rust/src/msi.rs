@@ -729,3 +729,216 @@ pub fn read_cached_msi_areas(cache_json: &Value, fallback_year: i32) -> Option<C
     }
     Some(result)
 }
+
+pub fn parse_cancel_time(msg_text: &str) -> Option<NaiveDateTime> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)CANCEL\s+THIS\s+MSG\s+(\d{2})(\d{4})Z\s+([A-Z]+)\s+(\d{2})")
+            .unwrap()
+    });
+    let cap = re.captures(msg_text)?;
+    let day: u32 = cap[1].parse().ok()?;
+    let hhmm = &cap[2];
+    let hour: u32 = hhmm[0..2].parse().ok()?;
+    let minute: u32 = hhmm[2..4].parse().ok()?;
+    let month = month_num(&cap[3]).unwrap_or(1);
+    let year = 2000 + cap[4].parse::<i32>().ok()?;
+    make_dt(year, month, day, hour, minute)
+}
+
+pub fn parse_msg_code(msg_text: &str, msg_type: &str) -> String {
+    let pat = format!(
+        r"(?i)({}\s+\d+/\d+(?:\([A-Z0-9]+\))?)",
+        regex::escape(msg_type)
+    );
+    if let Ok(re) = regex::Regex::new(&pat) {
+        if let Some(cap) = re.captures(msg_text) {
+            return cap[1].trim().to_string();
+        }
+    }
+    static RE2: OnceLock<regex::Regex> = OnceLock::new();
+    let re2 = RE2
+        .get_or_init(|| regex::Regex::new(r"([A-Z]+\s+[IVX]*\s*\d+/\d+(?:\([A-Z0-9]+\))?)").unwrap());
+    if let Some(cap) = re2.captures(msg_text) {
+        return cap[1].trim().to_string();
+    }
+    msg_type.to_string()
+}
+
+pub fn get_base_year(created_on: &str) -> i32 {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(\d{4})$").unwrap());
+    re.captures(created_on)
+        .and_then(|c| c[1].parse::<i32>().ok())
+        .unwrap_or(2025)
+}
+
+/// Live + disk-cached MSI fetcher matching `MSI_NAV_SEARCH.py::MSI_NAV_SEARCH`.
+pub async fn fetch_msi_with_cache(
+    nav_areas: &[String],
+    dnc_regions: &[String],
+    ttl_secs: u64,
+    force_refresh: bool,
+    logs: &crate::logs::LogCapture,
+) -> ColumnarResult {
+    use chrono::{Local, Utc};
+    use std::fs;
+    use std::time::Duration as StdDuration;
+
+    logs.info("[进度] 开始爬取U.S. Maritime Administration海警...");
+    let cache_path = crate::paths::get_cache_path("msi_result.json");
+    let now_local = Local::now().naive_local();
+
+    if !force_refresh && cache_path.exists() {
+        if let Ok(text) = fs::read_to_string(&cache_path) {
+            if let Ok(cache_val) = serde_json::from_str::<Value>(&text) {
+                let ts_str = cache_val
+                    .get("timestamp")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("2000-01-01T00:00:00");
+                let parsed_ts = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H:%M:%S%.f")
+                    .or_else(|_| NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H:%M:%S"));
+                if let Ok(cache_dt) = parsed_ts {
+                    let age = (now_local - cache_dt).num_seconds();
+                    if age >= 0 && (age as u64) < ttl_secs {
+                        logs.info(format!("[进度] 使用缓存数据（缓存时间: {ts_str}）"));
+                        if let Some(restored) = read_cached_msi_areas(&cache_val, cache_dt.year()) {
+                            logs.info(format!(
+                                "[进度] U.S. Maritime Administration海警爬取完成，获取 {} 条有效海警",
+                                restored.code.len()
+                            ));
+                            return restored;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut urls = Vec::new();
+    for area in nav_areas {
+        urls.push(format!(
+            "https://msi.nga.mil/api/publications/smaps?navArea={area}&status=active&category=14&output=html"
+        ));
+    }
+    for reg in dnc_regions {
+        urls.push(format!(
+            "https://msi.nga.mil/queryResults?publications/smaps?dncRegion={reg}&status=active&category=14&output=html"
+        ));
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(StdDuration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            logs.error(format!("[错误] MSI HTTP 客户端初始化失败: {e}"));
+            return ColumnarResult::default();
+        }
+    };
+
+    let mut result = ColumnarResult {
+        from_cache: Some(false),
+        ..Default::default()
+    };
+    let now_utc = Utc::now().naive_utc();
+
+    let mut tasks = Vec::new();
+    for url in urls {
+        let cli = client.clone();
+        tasks.push(tokio::spawn(async move {
+            for _attempt in 0..3 {
+                if let Ok(resp) = cli
+                    .get(&url)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .send()
+                    .await
+                {
+                    if resp.status().as_u16() == 200 {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            return Some((url, val));
+                        }
+                    }
+                }
+            }
+            None
+        }));
+    }
+
+    for task in tasks {
+        if let Ok(Some((_url, data))) = task.await {
+            let Some(smaps) = data.get("smaps").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for smap in smaps {
+                let category = smap.get("category").and_then(|v| v.as_str()).unwrap_or("");
+                if !matches!(category, "ROCKET LAUNCHING" | "SPACE DEBRIS") {
+                    continue;
+                }
+                let msg_text = smap.get("msgText").and_then(|v| v.as_str()).unwrap_or("");
+                if msg_text.is_empty() {
+                    continue;
+                }
+                let msg_id = smap
+                    .get("msgID")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let msg_type = smap.get("msgType").and_then(|v| v.as_str()).unwrap_or("");
+                let created_on = smap.get("createdOn").and_then(|v| v.as_str()).unwrap_or("");
+
+                if let Some(cancel_dt) = parse_cancel_time(msg_text) {
+                    if cancel_dt < now_utc {
+                        continue;
+                    }
+                }
+                let code = parse_msg_code(msg_text, msg_type);
+                let base_year = get_base_year(created_on);
+                let areas: Vec<_> = extract_areas_with_time(msg_text, base_year)
+                    .into_iter()
+                    .filter(|(_, _, t)| t.is_some())
+                    .collect();
+                let multi = areas.len() > 1;
+                for (num, pts, win) in areas {
+                    let rec_code = if multi {
+                        format!("{code} AREA {num}")
+                    } else {
+                        code.clone()
+                    };
+                    result.code.push(rec_code);
+                    result.coordinates.push(pts.join("-"));
+                    result.geometry.push(None);
+                    result.time.push(win.unwrap_or_default());
+                    result.transid.push(msg_id.clone());
+                    result.rawmessage.push(msg_text.to_string());
+                    result.source.push("MSI_NAV".to_string());
+                }
+            }
+        }
+    }
+
+    logs.info(format!(
+        "[进度] U.S. Maritime Administration海警爬取完成，获取 {} 条有效海警",
+        result.code.len()
+    ));
+
+    let cache_payload = serde_json::json!({
+        "timestamp": Local::now().naive_local().format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+        "geometry_version": CACHE_GEOMETRY_VERSION,
+        "data": {
+            "CODE": result.code,
+            "COORDINATES": result.coordinates,
+            "TIME": result.time,
+            "TRANSID": result.transid,
+            "RAWMESSAGE": result.rawmessage,
+            "SOURCE": result.source,
+        }
+    });
+    if let Ok(serialized) = serde_json::to_string_pretty(&cache_payload) {
+        let _ = fs::write(&cache_path, serialized);
+    }
+    result
+}

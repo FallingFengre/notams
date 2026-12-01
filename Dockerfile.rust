@@ -1,0 +1,38 @@
+# Lightweight Rust-based multi-stage Docker image (no Python runtime required).
+# Compatible with the existing `/data` volume and NOTAMS_* environment variables.
+FROM rust:1.86-bookworm AS builder
+
+WORKDIR /src
+COPY rust/Cargo.toml rust/Cargo.lock ./rust/
+COPY rust/build.rs ./rust/
+COPY rust/src ./rust/src
+COPY service/fetch/dod-root-ca-6.pem ./service/fetch/dod-root-ca-6.pem
+
+RUN cd rust && cargo build --release --no-default-features
+
+FROM debian:bookworm-slim
+
+ENV NOTAMS_DATA_DIR=/data \
+    NOTAMS_BUNDLE_DIR=/app \
+    NOTAMS_HOST=0.0.0.0 \
+    NOTAMS_PORT=5000 \
+    NOTAMS_BROWSER_MODE=true \
+    NOTAMS_NO_OPEN_BROWSER=1
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/rust/target/release/notams /app/notams
+COPY web /app/web
+COPY icon.ico config.ini /app/
+COPY service/fetch/dod-root-ca-6.pem /app/service/fetch/dod-root-ca-6.pem
+
+RUN mkdir -p /data && cp /app/config.ini /data/config.ini
+
+VOLUME ["/data"]
+EXPOSE 5000
+
+CMD ["/app/notams"]

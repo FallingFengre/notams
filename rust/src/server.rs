@@ -7,7 +7,6 @@ use crate::daip::DaipCache;
 use crate::fns_cache::load_fns_cache;
 use crate::logs::LogCapture;
 use crate::msa::MsaCache;
-use crate::msi::read_cached_msi_areas;
 use crate::paths::{
     get_bundle_dir, get_cache_path, get_config_path, get_data_dir, get_icon_path,
     get_resource_path, get_web_dir, is_frozen, platform_name,
@@ -19,7 +18,6 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
-use chrono::{Datelike, Local};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -365,15 +363,16 @@ async fn fetch_handler(
     }
 
     if state.config.fetch_msi {
-        let msi_cache_path = get_cache_path("msi_result.json");
-        if let Ok(text) = fs::read_to_string(&msi_cache_path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&text) {
-                if let Some(msi_data) = read_cached_msi_areas(&val, Local::now().year()) {
-                    cache_flags.push(true);
-                    maritime_sources.push(("MSI_NAV_SEARCH", msi_data));
-                }
-            }
-        }
+        let msi_data = crate::msi::fetch_msi_with_cache(
+            &state.config.msi_nav_areas,
+            &state.config.msi_dnc_regions,
+            state.config.msi_fetch_expire_time,
+            force_refresh,
+            &state.logs,
+        )
+        .await;
+        cache_flags.push(msi_data.from_cache.unwrap_or(false));
+        maritime_sources.push(("MSI_NAV_SEARCH", msi_data));
     }
 
     Json(aggregate_fetch_results(
@@ -489,11 +488,21 @@ async fn save_image_handler(
                 Ok(Some(path)) => match fs::write(&path, &raw_bytes) {
                     Ok(_) => {
                         let abs = crate::paths::clean_canonicalize(path);
+                        let bytes_for_cb = raw_bytes.clone();
+                        let copied = tokio::task::spawn_blocking(move || {
+                            copy_image_bytes_to_clipboard(&bytes_for_cb)
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if copied {
+                            state.logs.info("图片已复制到剪贴板");
+                        }
                         return (
                             StatusCode::OK,
                             Json(json!({
                                 "success": true,
                                 "filePath": abs.to_string_lossy(),
+                                "copied_to_clipboard": copied,
                             })),
                         );
                     }
@@ -523,4 +532,21 @@ async fn save_image_handler(
             "message": "当前平台或浏览器模式已自动切换为浏览器下载",
         })),
     )
+}
+
+#[cfg(feature = "desktop")]
+fn copy_image_bytes_to_clipboard(raw_bytes: &[u8]) -> bool {
+    let Ok(decoded) = image::load_from_memory(raw_bytes) else {
+        return false;
+    };
+    let rgba = decoded.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let img_data = arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    };
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_image(img_data))
+        .is_ok()
 }

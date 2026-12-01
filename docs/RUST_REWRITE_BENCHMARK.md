@@ -16,7 +16,8 @@
 
 | 指标 | Python 基线 (源码) | Rust 轻量包 (`NOTAMS-Rust.app`) | 对比变化 |
 | --- | --- | --- | --- |
-| macOS 安装包体积 | 历史参考 DMG 约 20–35 MB（本次未重打 PyInstaller，待 CI 对照） | **DMG `3.78 MB`** / `.app` **`6.82 MB`**（`opt-level="z"` 时 DMG 3.36 MB / `.app` 5.32 MB），**无 Python / PyInstaller** | 摆脱 Python/PyInstaller 运行时 |
+| macOS 安装包体积 | 历史参考 DMG 约 20–35 MB（本次未重打 PyInstaller，待 CI 对照） | **DMG `4.22 MB`** / `.app` **`7.63 MB`**（含 `.icns` 多分辨率图标、`muda` 原生菜单与 `arboard` 图片剪贴板；无 Python / PyInstaller） | 摆脱 Python/PyInstaller 运行时 |
+| Windows x64 安装包体积 | 历史参考 PyInstaller 安装包 | **Inno Setup `4.72 MB`** / 便携 ZIP **`3.55 MB`**（无黑框控制台、嵌入 `icon.ico` PE 图标、WebView2 + 原生保存/剪贴板） | 摆脱 Python/PyInstaller 运行时 |
 | 冷启动到 `/api/runtime_status` 200（n=10） | p50 **`610.62 ms`**（min 533.67 / max 666.67） | p50 **`27.16 ms`**（min 21.59 / max 704.63 含首轮 OS 缓存冷态） | **p50 快 22.5×** |
 | 冷启动到 `/` HTML 返回（n=10） | p50 **`614.66 ms`**（min 537.92 / max 670.86） | p50 **`33.06 ms`**（min 22.85 / max 710.04） | **p50 快 18.6×** |
 | 服务空闲内存 RSS（浏览器模式, n=10） | 中位数 **`153.66 MB`**（max 154.58 MB） | 中位数 **`11.06 MB`**（max 11.12 MB） | **降低 92.8%（13.9× 更省）** |

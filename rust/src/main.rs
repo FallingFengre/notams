@@ -1,3 +1,5 @@
+#![cfg_attr(all(not(debug_assertions), feature = "desktop"), windows_subsystem = "windows")]
+
 //! NOTAMS Rust core service & native desktop launcher.
 //!
 //! Matches `main.py` behavior:
@@ -145,5 +147,6 @@ fn main() {
             });
         }
         println!("窗口已关闭，程序退出");
+        std::process::exit(0);
     }
 }

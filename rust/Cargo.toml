@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tao", "dep:wry", "dep:rfd"]
+desktop = ["dep:tao", "dep:wry", "dep:rfd", "dep:arboard", "dep:image", "dep:muda"]
 
 [dependencies]
 axum = "0.8"
@@ -29,10 +29,18 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 unicode-normalization = "0.1"
 
-# Optional native desktop window & native file save dialog (MIT / Apache-2.0)
+# Optional native desktop window, dialogs, clipboard & icon decoding (MIT / Apache-2.0)
 tao = { version = "0.31", optional = true }
 wry = { version = "0.48", optional = true }
 rfd = { version = "0.15", optional = true }
+arboard = { version = "3", optional = true, default-features = false, features = ["image-data"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "ico"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.15", optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
