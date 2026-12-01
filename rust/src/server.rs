@@ -488,7 +488,7 @@ async fn save_image_handler(
             match dialog_res {
                 Ok(Some(path)) => match fs::write(&path, &raw_bytes) {
                     Ok(_) => {
-                        let abs = path.canonicalize().unwrap_or(path);
+                        let abs = crate::paths::clean_canonicalize(path);
                         return (
                             StatusCode::OK,
                             Json(json!({

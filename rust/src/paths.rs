@@ -10,6 +10,24 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "notams";
 
+/// Strip Windows verbatim path prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\...` -> `\\...`)
+/// produced by `std::fs::canonicalize` on Windows so paths match standard OS & Python `Path.resolve()`.
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+    path
+}
+
+pub fn clean_canonicalize(path: PathBuf) -> PathBuf {
+    let resolved = path.canonicalize().unwrap_or(path);
+    strip_windows_verbatim_prefix(resolved)
+}
+
 /// Returns the platform tag matching Python's `sys.platform` (`darwin`, `win32`, `linux`).
 pub fn platform_name() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -59,13 +77,13 @@ pub fn get_bundle_dir() -> PathBuf {
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             if p.exists() {
-                return p.canonicalize().unwrap_or(p);
+                return clean_canonicalize(p);
             }
         }
     }
 
     if let Ok(exe) = env::current_exe() {
-        let exe = exe.canonicalize().unwrap_or(exe);
+        let exe = clean_canonicalize(exe);
         if let Some(exe_dir) = exe.parent() {
             // 1. macOS .app/Contents/MacOS/notams -> Contents/Resources
             if let Some(contents_dir) = exe_dir.parent() {
@@ -116,7 +134,7 @@ pub fn get_bundle_dir() -> PathBuf {
 pub fn get_executable_dir() -> PathBuf {
     if is_frozen() {
         if let Ok(exe) = env::current_exe() {
-            let exe = exe.canonicalize().unwrap_or(exe);
+            let exe = clean_canonicalize(exe);
             if let Some(parent) = exe.parent() {
                 return parent.to_path_buf();
             }
@@ -306,7 +324,7 @@ pub fn resolve_data_dir(
     {
         let target = PathBuf::from(explicit);
         let _ = fs::create_dir_all(&target);
-        return target.canonicalize().unwrap_or(target);
+        return clean_canonicalize(target);
     }
 
     if frozen {
@@ -427,5 +445,21 @@ mod tests {
             Some(&tmp.path().join("home")),
         );
         assert_eq!(res_p, portable);
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_drive_and_unc() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\demo\AppData")),
+            PathBuf::from(r"C:\Users\demo\AppData")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\dir")),
+            PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/tmp/notams")),
+            PathBuf::from("/tmp/notams")
+        );
     }
 }

@@ -2,7 +2,7 @@ name: Rust core service & desktop builds
 
 on:
   push:
-    branches: [dev, xin700/rust-service-rewrite]
+    branches: [dev]
   pull_request:
     branches: [dev]
   workflow_dispatch:
