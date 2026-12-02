@@ -379,7 +379,10 @@ class TestManualParseAndRuntimeEndpoints(unittest.TestCase):
 
         r_ph = self.client.get("/placeholder")
         self.assertEqual(r_ph.status_code, 200)
-        self.assertIn("AERO TELEMETRY HUD", r_ph.get_data(as_text=True))
+        ph_html = r_ph.get_data(as_text=True)
+        self.assertIn("boot-panel", ph_html)
+        self.assertIn("NOTAM落区查阅绘制工具", ph_html)
+        self.assertNotIn("AERO TELEMETRY HUD", ph_html)
 
         for asset in (
             "/statics/styles.css",
