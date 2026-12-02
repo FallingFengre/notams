@@ -21,9 +21,9 @@
                     <span class="brand-name">NOTAMS查询工具</span>
                 </div>
 
-                <span class="hud-divider hide-xs"></span>
+                <span class="hud-divider"></span>
 
-                <div class="dual-clock hide-xs" title="北京时间 (UTC+8)">
+                <div class="dual-clock" title="北京时间 (UTC+8)">
                     <span class="clock-chip">
                         <span class="clock-tag">UTC+8</span>
                         <span id="clockBjt" class="clock-val mono-num">--:--:--</span>
@@ -217,8 +217,7 @@
                     <div class="help-divider"></div>
                 </div>
                 <div class="help-legend">
-                    <div class="legend-item"><span class="legend-line legend-solid"></span><span>NOTAM 航警（实线）</span></div>
-                    <div class="legend-item"><span class="legend-line legend-dashdot"></span><span>海事航行警告（点划线）</span></div>
+                    <div class="legend-item"><span class="legend-line legend-solid"></span><span>当前航警（实线）</span></div>
                     <div class="legend-item"><span class="legend-line legend-dashed"></span><span>历史航警（虚线）</span></div>
                 </div>
                 <div class="help-divider"></div>
@@ -327,15 +326,22 @@
                         </div>
                     </div>
 
-                    <!-- 发射窗口时间轴 -->
+                    <!-- 航警时间轴 -->
                     <div id="miniTimelineWrap" class="mini-timeline-wrap" style="display: none;">
-                        <div class="timeline-head">
-                            <span class="timeline-title">发射窗口时间轴</span>
+                        <button id="btnToggleTimeline" class="timeline-head" type="button" aria-expanded="true" aria-controls="miniTimelineBody">
+                            <span class="timeline-title-wrap">
+                                <span class="timeline-title">航警时间轴</span>
+                                <svg class="timeline-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <polyline points="6 9 12 15 18 9"/>
+                                </svg>
+                            </span>
                             <span id="miniTimelineRangeLabel" class="timeline-span mono-num">--</span>
+                        </button>
+                        <div id="miniTimelineBody" class="mini-timeline-body">
+                            <div id="miniTimelineNowBar" class="timeline-now-bar"></div>
+                            <div id="miniTimelineTrack" class="mini-timeline-track"></div>
+                            <div id="miniTimelineAxis" class="timeline-axis mono-num"></div>
                         </div>
-                        <div id="miniTimelineNowBar" class="timeline-now-bar"></div>
-                        <div id="miniTimelineTrack" class="mini-timeline-track"></div>
-                        <div id="miniTimelineAxis" class="timeline-axis mono-num"></div>
                     </div>
                 </div>
 

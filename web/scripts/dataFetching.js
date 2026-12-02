@@ -52,6 +52,55 @@ function tickTelemetryClocks() {
 setInterval(tickTelemetryClocks, 1000);
 tickTelemetryClocks();
 
+// Dynamically show/hide top-bar UTC+8 clock based on the bar's actual available width
+(function initTelemetryClockFit() {
+    let rafId = 0;
+
+    function syncTelemetryClockFit() {
+        rafId = 0;
+        const pill = document.getElementById('telemetryPill');
+        const row = pill?.querySelector('.telemetry-main-row');
+        if (!pill || !row) return;
+
+        pill.classList.remove('clock-hidden');
+        const overflows = row.scrollWidth > row.clientWidth + 1;
+        if (overflows) {
+            pill.classList.add('clock-hidden');
+        }
+    }
+
+    function scheduleFit() {
+        if (rafId) return;
+        rafId = requestAnimationFrame(syncTelemetryClockFit);
+    }
+
+    window.syncTelemetryClockFit = syncTelemetryClockFit;
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+            syncTelemetryClockFit();
+            const pill = document.getElementById('telemetryPill');
+            if (pill && typeof ResizeObserver === 'function') {
+                new ResizeObserver(scheduleFit).observe(pill);
+            }
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(scheduleFit).catch(() => {});
+            }
+        });
+    } else {
+        syncTelemetryClockFit();
+        const pill = document.getElementById('telemetryPill');
+        if (pill && typeof ResizeObserver === 'function') {
+            new ResizeObserver(scheduleFit).observe(pill);
+        }
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(scheduleFit).catch(() => {});
+        }
+    }
+
+    window.addEventListener('resize', scheduleFit);
+})();
+
 // Stream latest [进度] / [DAIP] line from /logs into top-left #syncTicker while syncing
 var syncProgressTimer = null;
 

@@ -220,3 +220,158 @@ def test_map_tools_and_copies(local_map, touch):
         assert route[2][0] == 150 and abs(route[2][-1] - 210) < 1e-8
         assert not errors
         browser.close()
+
+
+def test_globe_popup_and_hud_refinements(local_map):
+    with pw.sync_playwright() as runtime:
+        if not Path(runtime.chromium.executable_path).exists():
+            pytest.fail('Install Chromium with python -m playwright install chromium')
+        browser = runtime.chromium.launch(executable_path=runtime.chromium.executable_path)
+        page = browser.new_page(viewport={'width': 1280, 'height': 820})
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(local_map) else r.abort())
+        page.goto(local_map)
+        page.set_default_timeout(6000)
+        page.wait_for_function('typeof polygonAuto !== "undefined" && polygonAuto[0]')
+
+        # Switch to light theme and verify sidebar refinements.
+        page.evaluate('''() => {
+            document.body.setAttribute('data-theme', 'light');
+            updateSidebar();
+        }''')
+        assert page.locator('.timeline-title').inner_text() == '航警时间轴'
+        assert page.locator('#notamList .cluster-title').all_text_contents() == ['航警组1 · 1个航警']
+        assert page.locator('#notamList .fir-tag').all_text_contents() == ['ZLHW']
+
+        # FIR tag stays next to zone-code; source pill is right-aligned; colored left border in light theme.
+        code_box = page.locator('#notamList .zone-code').first.bounding_box()
+        fir_box = page.locator('#notamList .fir-tag').first.bounding_box()
+        badges_box = page.locator('#notamList .zone-badges').first.bounding_box()
+        assert 0 <= fir_box['x'] - (code_box['x'] + code_box['width']) <= 12
+        assert badges_box['x'] > fir_box['x'] + fir_box['width'] + 20
+        left_border_color = page.locator('#notamList .cluster-card').first.evaluate(
+            'el => getComputedStyle(el).borderLeftColor'
+        )
+        right_border_color = page.locator('#notamList .cluster-card').first.evaluate(
+            'el => getComputedStyle(el).borderRightColor'
+        )
+        assert left_border_color != right_border_color
+
+        # 2D popup content and terminology checks.
+        page.evaluate('toggleInspectorDrawer(false)')
+        page.evaluate('polygonAuto[0].openPopup()')
+        popup2d = page.locator('.leaflet-popup .hud-popup-card')
+        popup2d.wait_for(state='visible')
+        text2d = popup2d.inner_text()
+        assert '生效时间' in text2d and '生效时间窗口' not in text2d
+        assert '飞行情报区' in text2d and '飞航情报区' not in text2d
+        assert '落区尺寸' in text2d and '范围尺度' not in text2d
+        assert popup2d.locator('.hud-popup-swatch').count() == 0
+        assert popup2d.locator('.src-pill').count() == 0
+
+        # Enter 3D Globe view and open notice popup.
+        page.locator('#btnToggleGlobe').click()
+        page.wait_for_function('GlobeView.isActive()')
+        page.evaluate('GlobeView.focusPolygon(polygonAuto[0], true)')
+        popup3d = page.locator('.globe-popup-wrapper .hud-popup-card')
+        popup3d.wait_for(state='visible')
+        assert page.locator('.globe-popup-close').count() == 0
+
+        # Copy, pin, and close buttons must sit cleanly side-by-side with no overlap.
+        copy_box = popup3d.get_by_role('button', name='复制原始航警').bounding_box()
+        pin_box = popup3d.get_by_role('button', name='固定弹窗').bounding_box()
+        close_box = popup3d.get_by_role('button', name='关闭弹窗').bounding_box()
+        assert copy_box['x'] + copy_box['width'] <= pin_box['x'] + 1
+        assert pin_box['x'] + pin_box['width'] <= close_box['x'] + 1
+        assert abs(copy_box['y'] - close_box['y']) <= 2
+
+        # Area below/right of the popup (the old un-transformed popupHost box) must be draggable.
+        wrapper_box = page.locator('.globe-popup-wrapper').bounding_box()
+        test_x = wrapper_box['x'] + wrapper_box['width'] * 0.75
+        test_y = wrapper_box['y'] + wrapper_box['height'] + 36
+        hit_id = page.evaluate('([x, y]) => document.elementFromPoint(x, y)?.id || ""', [test_x, test_y])
+        assert hit_id == 'globeOverlayCanvas'
+
+        cam_before = page.evaluate('GlobeView.getCameraState()')
+        page.mouse.move(test_x, test_y)
+        page.mouse.down()
+        page.mouse.move(test_x - 90, test_y + 35, steps=6)
+        page.mouse.up()
+        cam_after = page.evaluate('GlobeView.getCameraState()')
+        assert abs(cam_after['lng'] - cam_before['lng']) > 2 or abs(cam_after['lat'] - cam_before['lat']) > 1
+
+        # Pinning keeps the 3D Globe popup open on outside clicks; unpinning allows dismissal.
+        popup3d.get_by_role('button', name='固定弹窗').click()
+        assert popup3d.get_by_role('button', name='取消固定').get_attribute('aria-pressed') == 'true'
+        page.mouse.click(180, 420)
+        assert popup3d.is_visible()
+        popup3d.get_by_role('button', name='取消固定').click()
+        page.mouse.click(180, 420)
+        popup3d.wait_for(state='detached', timeout=2000)
+
+        # Marine notices share the same solid outline as NOTAMs; only archive uses a dashed border.
+        assert page.evaluate("getSourceMeta('MSA_NAV').dashArray === null && getSourceMeta('MSI_NAV').dashArray === null")
+        assert page.evaluate("getSourceMeta('ARCHIVE').dashArray === '6, 5'")
+
+        # In 3D Globe with ruler open & finished (not picking), clicking a drop zone must open its popup.
+        page.locator('#btnToggleMeasure').click()
+        page.evaluate('''() => {
+            HudRuler.addWaypoint(30, 100);
+            HudRuler.addWaypoint(32, 108);
+            HudRuler.finishRoute();
+        }''')
+        assert page.evaluate('HudRuler.isOpen() && !HudRuler.isPicking()')
+        zone_pt = page.evaluate('''() => {
+            const c = polygonAuto[0]._hudMeta.centroid;
+            const s = GlobeView.latLngToScreen(c[0], c[1]);
+            const rect = GlobeView.getViewportEl().getBoundingClientRect();
+            return { x: rect.left + s.x, y: rect.top + s.y };
+        }''')
+        page.mouse.click(zone_pt['x'], zone_pt['y'])
+        popup3d.wait_for(state='visible')
+        assert 'A6096/26' in popup3d.inner_text()
+
+        # Top-bar UTC+8 clock visibility follows actual bar width (shown on 390px mobile, hidden if too narrow).
+        page.set_viewport_size({'width': 390, 'height': 820})
+        page.wait_for_function('() => !document.getElementById("telemetryPill").classList.contains("clock-hidden")')
+        assert page.locator('#clockBjt').is_visible()
+        assert page.evaluate('''() => {
+            const row = document.querySelector('#telemetryPill .telemetry-main-row');
+            return row.scrollWidth <= row.clientWidth + 1;
+        }''')
+        page.set_viewport_size({'width': 240, 'height': 820})
+        page.wait_for_function('() => document.getElementById("telemetryPill").classList.contains("clock-hidden")')
+        assert not page.locator('#clockBjt').is_visible()
+        page.set_viewport_size({'width': 390, 'height': 820})
+        page.wait_for_function('() => !document.getElementById("telemetryPill").classList.contains("clock-hidden")')
+        assert page.locator('#clockBjt').is_visible()
+
+        # Desktop bottom-right Leaflet controls stay anchored at bottom unless they actually collide with #commandDock.
+        page.set_viewport_size({'width': 1440, 'height': 820})
+        page.evaluate('toggleInspectorDrawer(true); syncBottomRightClearance();')
+        assert not page.evaluate('document.body.classList.contains("dock-lift-br")')
+        page.wait_for_function('() => getComputedStyle(document.querySelector("#allmap .leaflet-bottom.leaflet-right")).marginBottom === "8px"')
+        page.set_viewport_size({'width': 900, 'height': 820})
+        page.evaluate('syncBottomRightClearance();')
+        assert page.evaluate('document.body.classList.contains("dock-lift-br")')
+
+        # Timeline defaults to expanded on desktop, collapsed on mobile, and toggles cleanly on click.
+        page.evaluate('''() => {
+            dict.TIME = ['10 DEC 07:00 2026 UNTIL 13 DEC 10:00 2026'];
+            updateSidebar();
+        }''')
+        assert page.locator('#miniTimelineBody').is_visible()
+        page.set_viewport_size({'width': 390, 'height': 820})
+        page.wait_for_function('() => document.getElementById("miniTimelineWrap").classList.contains("is-collapsed")')
+        assert not page.locator('#miniTimelineBody').is_visible()
+        page.locator('#btnToggleTimeline').click()
+        assert page.locator('#miniTimelineBody').is_visible()
+        page.locator('#btnToggleTimeline').click()
+        assert not page.locator('#miniTimelineBody').is_visible()
+        page.set_viewport_size({'width': 1280, 'height': 820})
+        page.wait_for_function('() => !document.getElementById("miniTimelineWrap").classList.contains("is-collapsed")')
+        assert page.locator('#miniTimelineBody').is_visible()
+
+        assert not errors
+        browser.close()

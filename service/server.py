@@ -1023,7 +1023,7 @@ def api_ui_settings():
 @app.route('/placeholder')
 def placeholder():
     """占位页面，用于webview窗口加载"""
-    return render_template('placeholder.html')
+    return render_template('placeholder.html', ui_settings=load_ui_settings())
 
 
 @app.route('/logs')
@@ -1483,7 +1483,7 @@ def fetch():
     data_dict["NUM"] = len(data_dict["CODE"])
     data_dict["CLASSIFY"] = classify_data(data_dict)
     data_dict["ALTITUDE"] = extract_altitude(data_dict["RAWMESSAGE"])
-    print(f"[进度] 态势聚合完成：{len(data_dict['CLASSIFY'])} 个发射窗口组 · {data_dict['NUM']} 片落区")
+    print(f"[进度] 航警加载完成：共 {len(data_dict['CLASSIFY'])} 个航警组，{data_dict['NUM']} 条航警")
     return jsonify(data_dict)
 
 

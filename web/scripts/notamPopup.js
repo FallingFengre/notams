@@ -46,22 +46,22 @@ function buildHudPopupHtml(meta, uid, allowPin = false) {
         }
         timeBlockHtml = `
             <div class="hud-time-box">
-                <div class="hud-time-main mono-num">${escapeHtmlSafe(primary.bjtCompact)}</div>
+                <div class="hud-time-main">${escapeHtmlSafe(primary.bjtCompact)}</div>
                 ${altHtml}
             </div>
         `;
     } else if (meta.time && meta.time !== 'null') {
-        timeBlockHtml = `<div class="hud-time-box mono-num">${escapeHtmlSafe(meta.time)}</div>`;
+        timeBlockHtml = `<div class="hud-time-box">${escapeHtmlSafe(meta.time)}</div>`;
     }
 
     const isMarine = srcMeta.kind === 'marine';
     const firValue = meta.fir || (isMarine ? '' : '未知');
-    const firLabel = isMarine ? '发布海事机构' : '飞航情报区';
+    const firLabel = isMarine ? '发布海事机构' : '飞行情报区';
     const envTitle = meta.geometryType === 'circle'
         ? '圆心半径'
         : meta.geometryType === 'sector'
             ? '扇形参数'
-            : '范围尺度';
+            : '落区尺寸';
     const envVal = meta.envelopeLabel || `${meta.lengthKm}×${meta.widthKm}km`;
     const centerInfoHtml = meta.geometryType === 'circle' && Array.isArray(meta.center)
         ? `<div class="hud-time-utc mono-num" style="margin-top:4px;">圆心坐标：${AeroGeo.formatDecimal(meta.center[0], meta.center[1])}</div>`
@@ -103,18 +103,15 @@ function buildHudPopupHtml(meta, uid, allowPin = false) {
         <div class="hud-popup-card">
             <div class="hud-popup-head">
                 <div class="hud-popup-title-group">
-                    <span class="hud-popup-code mono-num">
-                        <span class="hud-popup-swatch" style="background:${meta.color}; box-shadow:0 0 8px ${meta.color};"></span>
-                        ${escapeHtmlSafe(meta.code)}
-                    </span>
-                    <span class="src-pill ${srcMeta.pillClass}">${srcMeta.label}</span>
+                    <span class="hud-popup-code mono-num">${escapeHtmlSafe(meta.code)}</span>
+                    ${meta.isArchive ? `<span class="src-pill ${srcMeta.pillClass}">${srcMeta.label}</span>` : ''}
                 </div>
                 ${headActions}
             </div>
 
             <div class="hud-popup-section">
                 <div class="hud-sec-label">
-                    <span>生效时间窗口</span>
+                    <span>生效时间</span>
                     ${srcMeta.url ? `<a href="${srcMeta.url}" target="_blank" rel="noopener">数据源 ↗</a>` : ''}
                 </div>
                 ${timeBlockHtml}

@@ -501,7 +501,7 @@ function updateManualList() {
         const visible = manualVisibleState[item.id] !== false;
         const windows = AeroGeo.parseUtcWindows(item.TIME);
         const timeSummary = formatZoneTimeLine(windows, item.TIME);
-        const firBadge = item.FIR ? `<span class="fir-tag mono-num">飞航情报区 ${escapeHtmlSafe(item.FIR)}</span>` : '';
+        const firBadge = item.FIR ? `<span class="fir-tag mono-num">${escapeHtmlSafe(item.FIR)}</span>` : '';
 
         html += `
             <article class="cluster-card" data-manual-id="${item.id}" style="--cluster-color:${item.color}; ${visible ? '' : 'opacity:0.5;'}"

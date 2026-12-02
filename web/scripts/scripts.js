@@ -988,16 +988,17 @@ function getOrCreateHatchUrl(hexColor, variant = 'aero') {
 
     if (!defs.querySelector(`#${id}`)) {
         const ns = 'http://www.w3.org/2000/svg';
+        const isArchive = String(variant).startsWith('archive');
         const pattern = document.createElementNS(ns, 'pattern');
         pattern.setAttribute('id', id);
-        pattern.setAttribute('width', variant === 'marine' ? '10' : '8');
-        pattern.setAttribute('height', variant === 'marine' ? '10' : '8');
-        pattern.setAttribute('patternTransform', variant === 'archive' ? 'rotate(-45 0 0)' : 'rotate(45 0 0)');
+        pattern.setAttribute('width', '8');
+        pattern.setAttribute('height', '8');
+        pattern.setAttribute('patternTransform', isArchive ? 'rotate(-45 0 0)' : 'rotate(45 0 0)');
         pattern.setAttribute('patternUnits', 'userSpaceOnUse');
 
         const baseRect = document.createElementNS(ns, 'rect');
-        baseRect.setAttribute('width', '10');
-        baseRect.setAttribute('height', '10');
+        baseRect.setAttribute('width', '8');
+        baseRect.setAttribute('height', '8');
         baseRect.setAttribute('fill', cleanHex);
         baseRect.setAttribute('fill-opacity', currentBasemapMode === 'light' ? '0.26' : '0.20');
 
@@ -1005,9 +1006,9 @@ function getOrCreateHatchUrl(hexColor, variant = 'aero') {
         line.setAttribute('x1', '0');
         line.setAttribute('y1', '0');
         line.setAttribute('x2', '0');
-        line.setAttribute('y2', '10');
+        line.setAttribute('y2', '8');
         line.setAttribute('stroke', cleanHex);
-        line.setAttribute('stroke-width', variant === 'marine' ? '1.6' : '1.3');
+        line.setAttribute('stroke-width', '1.3');
         line.setAttribute('stroke-opacity', currentBasemapMode === 'light' ? '0.58' : '0.52');
 
         pattern.appendChild(baseRect);
@@ -1440,8 +1441,8 @@ function getSourceMeta(source) {
         FNS_NOTAM: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
         DINS: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: 'https://notams.aim.faa.gov/notamSearch/' },
         ICAO_NOTAM: { label: 'NOTAM 航警', pillClass: 'src-faa', kind: 'aero', dashArray: null, url: '' },
-        MSA_NAV: { label: '海事局 MSA', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF' },
-        MSI_NAV: { label: 'NGA 海事', pillClass: 'src-msa', kind: 'marine', dashArray: '10, 5, 2, 5', url: 'https://msi.nga.mil/' },
+        MSA_NAV: { label: '海事局 MSA', pillClass: 'src-msa', kind: 'marine', dashArray: null, url: 'https://www.msa.gov.cn/page/channelArticles.do?channelids=9C219298-B27F-460E-995A-99401B3FF6AF' },
+        MSI_NAV: { label: 'NGA 海事', pillClass: 'src-msa', kind: 'marine', dashArray: null, url: 'https://msi.nga.mil/' },
         ARCHIVE: { label: '历史航警', pillClass: 'src-archive', kind: 'archive', dashArray: '6, 5', url: 'https://notams.aim.faa.gov/notamSearch/' },
         MANUAL: { label: '手动绘制', pillClass: 'src-manual', kind: 'aero', dashArray: null, url: '' },
     };
@@ -1451,7 +1452,7 @@ function getSourceMeta(source) {
 function createTacticalLayer(geometry, coordStr, meta, uid) {
     const srcMeta = getSourceMeta(meta.isArchive ? 'ARCHIVE' : meta.source);
     const hexColor = normalizeHex6(meta.color);
-    const baseWeight = srcMeta.kind === 'marine' ? 2.2 : 2.0;
+    const baseWeight = 2.0;
     const baseFillOpacity = currentBasemapMode === 'light' ? 0.28 : 0.24;
 
     const styleOpts = {

@@ -335,13 +335,13 @@ def test_window_boundaries_and_exports(cached_map):
         page.goto(cached_map)
         page.wait_for_function("window.dict?.NUM === 2 && polygonAuto.length === 2")
         assert page.evaluate("dict.FROM_CACHE && dict.KERNEL_MISSING")
-        assert page.locator("#notamList .cluster-title").all_text_contents() == ["ZGZU · 2 片落区"]
+        assert page.locator("#notamList .cluster-title").all_text_contents() == ["航警组1 · 2个航警"]
         assert page.locator("#btnToggleTrajectory").count() == 0
 
         # Older aggregate responses may contain only the published coordinate strings.
         page.evaluate("delete dict.GEOMETRY; drawAllAutoNotams(); updateSidebar()")
         page.evaluate("searchArchiveNotams('2026-01-01', 'ZGZU')")
-        assert page.locator("#archiveListContainer .cluster-title").all_text_contents() == ["ZGZU · 2 片落区"]
+        assert page.locator("#archiveListContainer .cluster-title").all_text_contents() == ["航警组1 · 2个航警"]
         page.evaluate("raw => drawWarning(raw)", RAW)
         assert page.evaluate("collectAllVisibleDropZones().length") == 6
         for polygon in page.evaluate("""collectAllVisibleDropZones().map(layer => ({

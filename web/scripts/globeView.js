@@ -154,7 +154,8 @@
     let frameHitSites = [];
     let hoveredTarget = null; // { type: 'live'|'archive'|'manual'|'site', idx, id, clusterId }
     let externalHighlight = null; // { kind: 'zone'|'cluster'|'archive'|'manual', idx, id, clusterId }
-    let activePopupAnchor = null; // { lat, lng, html, meta, uid }
+    let openGlobePopups = []; // Array<{ key, lat, lng, meta, pinned, anchorEl, wrapperEl }>
+    let globePopupZCounter = 31;
 
     // Precomputed graticule 3D polylines (15 deg grid)
     const graticuleLines3D = [];
@@ -1350,10 +1351,11 @@
 
     function getCanvasHatchPattern(ctx, hexColor, kind, basemap, hovered, dpr) {
         const clean = normalizeHex6(hexColor);
-        const key = `${clean}|${kind}|${basemap}|${hovered ? 1 : 0}|${dpr.toFixed(1)}`;
+        const styleKind = kind === 'archive' ? 'archive' : 'aero';
+        const key = `${clean}|${styleKind}|${basemap}|${hovered ? 1 : 0}|${dpr.toFixed(1)}`;
         if (hatchCache.has(key)) return hatchCache.get(key);
 
-        const baseSize = kind === 'marine' ? 10 : 8;
+        const baseSize = 8;
         const sz = Math.max(6, Math.round(baseSize * dpr));
         const pCanvas = document.createElement('canvas');
         pCanvas.width = sz;
@@ -1369,9 +1371,9 @@
         pctx.fillRect(0, 0, sz, sz);
 
         pctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${hovered ? 0.82 : basemap === 'light' ? 0.58 : 0.54})`;
-        pctx.lineWidth = Math.max(1, (kind === 'marine' ? 1.5 : 1.25) * dpr);
+        pctx.lineWidth = Math.max(1, 1.25 * dpr);
         pctx.beginPath();
-        if (kind === 'archive') {
+        if (styleKind === 'archive') {
             pctx.moveTo(0, 0);
             pctx.lineTo(sz, sz);
         } else {
@@ -1401,7 +1403,7 @@
                     meta: m,
                     color: normalizeHex6(m.color),
                     kind: srcMeta.kind,
-                    dash: srcMeta.dashArray ? [8, 4, 2, 4] : null,
+                    dash: srcMeta.dashArray ? [6, 5] : null,
                     latlngs: m.latlngs,
                     centroid: m.centroid,
                 });
@@ -1438,7 +1440,7 @@
                     meta: m,
                     color: normalizeHex6(item.color),
                     kind: isMarine ? 'marine' : 'aero',
-                    dash: isMarine ? [8, 4, 2, 4] : null,
+                    dash: null,
                     latlngs: m.latlngs,
                     centroid: m.centroid,
                 });
@@ -2095,30 +2097,122 @@
     // 3D Floating HUD Detail Popup (Drop Zones & Launch Sites)
     // =========================================================================
 
-    function openGlobePopup(lat, lng, html, meta = null) {
+    function getGlobeNoticeKey(meta, fallback = '') {
+        if (!meta) return fallback;
+        if (meta.id) return `notice:${meta.id}`;
+        const scope = meta.isArchive ? 'archive' : 'live';
+        if (typeof meta.index === 'number') return `notice:${scope}:${meta.index}`;
+        return `notice:${scope}:${meta.code || fallback}`;
+    }
+
+    function closeSingleGlobePopup(entry) {
+        if (!entry) return;
+        const idx = openGlobePopups.indexOf(entry);
+        if (idx >= 0) openGlobePopups.splice(idx, 1);
+        if (entry.anchorEl && entry.anchorEl.parentNode) {
+            entry.anchorEl.parentNode.removeChild(entry.anchorEl);
+        }
+        if (popupHost && openGlobePopups.length === 0) {
+            popupHost.style.display = 'none';
+        }
+    }
+
+    function closeUnpinnedGlobePopups() {
+        const remaining = [];
+        for (const entry of openGlobePopups) {
+            if (entry.pinned) {
+                remaining.push(entry);
+            } else if (entry.anchorEl && entry.anchorEl.parentNode) {
+                entry.anchorEl.parentNode.removeChild(entry.anchorEl);
+            }
+        }
+        openGlobePopups = remaining;
+        if (popupHost && openGlobePopups.length === 0) {
+            popupHost.style.display = 'none';
+        }
+    }
+
+    function syncGlobePopupsNow() {
+        if (!viewportEl || openGlobePopups.length === 0) return;
+        const cssW = viewportEl.clientWidth || window.innerWidth;
+        const cssH = viewportEl.clientHeight || window.innerHeight;
+        const { cxCss, cyCss, radiusCss } = computeGlobeLayout(cssW, cssH, currentOffsetX);
+        const proj = makeCameraProjector(camLat, camLng, cxCss, cyCss, radiusCss);
+        updatePopupPosition(proj, 1);
+    }
+
+    function openGlobePopup(lat, lng, html, meta = null, popupKey = null) {
         if (!popupHost) return;
-        activePopupAnchor = { lat, lng, html, meta };
-        popupHost.innerHTML = `
+        closeUnpinnedGlobePopups();
+
+        const key = popupKey || (meta ? getGlobeNoticeKey(meta) : `site:${lat.toFixed(4)},${lng.toFixed(4)}`);
+        const existing = openGlobePopups.find(p => p.key === key);
+        if (existing) {
+            existing.lat = lat;
+            existing.lng = lng;
+            existing.anchorEl.style.zIndex = String(++globePopupZCounter);
+            syncGlobePopupsNow();
+            requestRender();
+            return;
+        }
+
+        const anchorEl = document.createElement('div');
+        anchorEl.className = 'globe-popup-anchor';
+        anchorEl.style.zIndex = String(++globePopupZCounter);
+
+        const hasInlineClose = html.includes('data-close-popup');
+        anchorEl.innerHTML = `
             <div class="globe-popup-wrapper hud-map-popup">
-                <button type="button" class="globe-popup-close" aria-label="关闭详情">×</button>
+                ${hasInlineClose ? '' : '<button type="button" class="globe-popup-close" aria-label="关闭详情">×</button>'}
                 <div class="globe-popup-body">${html}</div>
                 <div class="globe-popup-tip"></div>
             </div>
         `;
-        popupHost.style.display = 'block';
+        const wrapperEl = anchorEl.querySelector('.globe-popup-wrapper');
 
-        popupHost.querySelector('.globe-popup-close')?.addEventListener('click', ev => {
-            ev.stopPropagation();
-            closeGlobePopup();
+        popupHost.style.display = 'block';
+        popupHost.appendChild(anchorEl);
+
+        const entry = { key, lat, lng, meta, pinned: false, anchorEl, wrapperEl };
+        openGlobePopups.push(entry);
+
+        wrapperEl?.addEventListener('pointerdown', () => {
+            anchorEl.style.zIndex = String(++globePopupZCounter);
         });
 
-        if (meta) wireNoticeActions(popupHost, meta, requestRender);
+        const closeBtn = anchorEl.querySelector('[data-close-popup], .globe-popup-close');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', ev => {
+                ev.stopPropagation();
+                closeSingleGlobePopup(entry);
+            });
+        }
 
+        const pinBtn = anchorEl.querySelector('[data-pin]');
+        if (pinBtn) {
+            pinBtn.addEventListener('click', ev => {
+                ev.stopPropagation();
+                entry.pinned = !entry.pinned;
+                pinBtn.setAttribute('aria-pressed', String(entry.pinned));
+                const label = entry.pinned ? '取消固定' : '固定弹窗';
+                pinBtn.title = label;
+                pinBtn.setAttribute('aria-label', label);
+            });
+        }
+
+        if (meta && wrapperEl) {
+            wireNoticeActions(wrapperEl, meta, () => {
+                syncGlobePopupsNow();
+                requestRender();
+            });
+        }
+
+        syncGlobePopupsNow();
         requestRender();
     }
 
     function closeGlobePopup() {
-        activePopupAnchor = null;
+        openGlobePopups = [];
         if (popupHost) {
             popupHost.style.display = 'none';
             popupHost.innerHTML = '';
@@ -2126,18 +2220,22 @@
     }
 
     function updatePopupPosition(proj, dpr) {
-        if (!popupHost || !activePopupAnchor) return;
-        const p = proj.latLngToScreen(activePopupAnchor.lat, activePopupAnchor.lng);
-        if (p.zc < 0.02) {
-            popupHost.style.opacity = '0';
-            popupHost.style.pointerEvents = 'none';
-            return;
+        if (!popupHost || openGlobePopups.length === 0) return;
+        for (const entry of openGlobePopups) {
+            const p = proj.latLngToScreen(entry.lat, entry.lng);
+            if (p.zc < 0.02) {
+                entry.anchorEl.classList.add('is-hidden-backface');
+                continue;
+            }
+            entry.anchorEl.classList.remove('is-hidden-backface');
+            const cssX = p.x / dpr;
+            const cssY = p.y / dpr;
+            const w = entry.wrapperEl ? entry.wrapperEl.offsetWidth : 0;
+            const h = entry.wrapperEl ? entry.wrapperEl.offsetHeight : 0;
+            const leftPx = Math.round(cssX - w / 2);
+            const topPx = Math.round(cssY - 12 - h);
+            entry.anchorEl.style.transform = `translate3d(${leftPx}px, ${topPx}px, 0)`;
         }
-        popupHost.style.opacity = '1';
-        popupHost.style.pointerEvents = 'auto';
-        const cssX = p.x / dpr;
-        const cssY = p.y / dpr;
-        popupHost.style.transform = `translate3d(${Math.round(cssX)}px, ${Math.round(cssY - 12)}px, 0)`;
     }
 
     // =========================================================================
@@ -2480,8 +2578,14 @@
         }
         flyToGlobe(lat, lng, targetZoom, 620, () => {
             if (openPopup && meta && isActive) {
-                const anchor = pts ? AeroGeo.computeCentroid(pts) : [lat, lng];
-                openGlobePopup(anchor[0], anchor[1], buildHudPopupHtml(meta, `globe-focus-${meta.code || 'notice'}`), meta);
+                const anchor = Array.isArray(meta.centroid) ? meta.centroid : [lat, lng];
+                openGlobePopup(
+                    anchor[0],
+                    anchor[1],
+                    buildHudPopupHtml(meta, `globe-focus-${meta.code || 'notice'}`, true),
+                    meta,
+                    getGlobeNoticeKey(meta)
+                );
             }
         });
     }
@@ -2646,7 +2750,8 @@
             }
 
             syncCursorReadoutFromGlobe(e.clientX, e.clientY);
-            if (!(window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen())) {
+            const rulerBusy = Boolean(window.HudRuler && (window.HudRuler.isPicking?.() || window.HudRuler.isEditing?.()));
+            if (!rulerBusy) {
                 const hit = hitTestAtClientPoint(e.clientX, e.clientY);
                 applyHoverLinkage(hit);
             } else {
@@ -2668,7 +2773,8 @@
             overlayCanvas.style.cursor = hoveredTarget ? 'pointer' : 'grab';
 
             if (!wasMoved) {
-                if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) {
+                const rulerBusy = Boolean(window.HudRuler && (window.HudRuler.isPicking?.() || window.HudRuler.isEditing?.()));
+                if (rulerBusy) {
                     return;
                 }
                 const hit = hitTestAtClientPoint(e.clientX, e.clientY);
@@ -2677,16 +2783,22 @@
                         const s = hit.site;
                         if (s.mergedHainan) {
                             const { wc, hncs } = s.mergedHainan;
-                            openGlobePopup(s.lat, s.lng, buildHainanMergedPopupHtml(wc, hncs), null);
+                            openGlobePopup(s.lat, s.lng, buildHainanMergedPopupHtml(wc, hncs), null, 'site:hainan-merged');
                         } else {
-                            openGlobePopup(s.lat, s.lng, buildSitePopupHtml(s.data), null);
+                            openGlobePopup(s.lat, s.lng, buildSitePopupHtml(s.data), null, `site:${s.id || s.data?.id || s.lat}`);
                         }
                     } else if (hit.meta) {
                         const anchor = hit.centroid || [camLat, camLng];
-                        openGlobePopup(anchor[0], anchor[1], buildHudPopupHtml(hit.meta, `globe-${hit.id}`), hit.meta);
+                        openGlobePopup(
+                            anchor[0],
+                            anchor[1],
+                            buildHudPopupHtml(hit.meta, `globe-${hit.id}`, true),
+                            hit.meta,
+                            getGlobeNoticeKey(hit.meta, `globe-${hit.id}`)
+                        );
                     }
                 } else {
-                    closeGlobePopup();
+                    closeUnpinnedGlobePopups();
                 }
             } else if (performance.now() - lastMoveTs < 90) {
                 startInertiaLoop();
@@ -2702,10 +2814,10 @@
             }
         });
 
-        // Double-click on 3D sphere -> zoom in toward clicked coordinate (unless measuring)
+        // Double-click on 3D sphere -> zoom in toward clicked coordinate (unless picking measurement points)
         overlayCanvas.addEventListener('dblclick', e => {
             if (!isActive || isTransitioning) return;
-            if (window.HudRuler && window.HudRuler.isOpen && window.HudRuler.isOpen()) return;
+            if (window.HudRuler && (window.HudRuler.isPicking?.() || window.HudRuler.isEditing?.())) return;
             e.preventDefault();
             const geo = syncCursorReadoutFromGlobe(e.clientX, e.clientY);
             if (geo) {
@@ -2718,7 +2830,7 @@
             'wheel',
             e => {
                 if (!isActive || isTransitioning) return;
-                if (e.target && popupHost && popupHost.contains(e.target)) return;
+                if (e.target && e.target.closest && e.target.closest('.globe-popup-wrapper')) return;
                 e.preventDefault();
                 e.stopPropagation();
 
@@ -2809,8 +2921,15 @@
         if (window.HudRuler && typeof window.HudRuler.bindGlobeSurface === 'function') {
             window.HudRuler.bindGlobeSurface(viewportEl);
         }
-        map.on('layeradd layerremove', ({ layer }) => {
-            if (layer.isNotam) requestRender();
+        map.on('layeradd layerremove', ev => {
+            const { layer, type } = ev;
+            if (!layer.isNotam) return;
+            if (type === 'layerremove' && layer._hudMeta && openGlobePopups.length > 0) {
+                openGlobePopups
+                    .filter(p => p.meta === layer._hudMeta)
+                    .forEach(p => closeSingleGlobePopup(p));
+            }
+            requestRender();
         });
 
         document.getElementById('btnGlobeZoomIn')?.addEventListener('click', () => {

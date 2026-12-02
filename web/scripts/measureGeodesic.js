@@ -693,7 +693,7 @@ function measureGeodesic(start, end) {
         }
 
         const outsideMap = e =>
-            e.target.closest?.('.leaflet-control, .leaflet-popup, .globe-controls, .globe-popup-host, #telemetryPill, #commandDock, .dock-popover, #inspectorDrawer, #logPanel, #measureHudPanel');
+            e.target.closest?.('.leaflet-control, .leaflet-popup, .globe-controls, .globe-popup-wrapper, #telemetryPill, #commandDock, .dock-popover, #inspectorDrawer, #logPanel, #measureHudPanel');
 
         function leaveMap() {
             clearTracking();
@@ -949,6 +949,7 @@ function measureGeodesic(start, end) {
         window.HudRuler = {
             isOpen: () => open,
             isPicking: () => open && picking,
+            isEditing: () => Boolean(open && editing),
             toggle: force => setOpen(typeof force === 'boolean' ? force : !open),
             open: () => setOpen(true),
             close: () => setOpen(false),

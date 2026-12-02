@@ -497,6 +497,7 @@ function renderArchiveList() {
         </div>
     `;
 
+    let groupIndex = 0;
     for (const [grpKey, codes] of Object.entries(classify)) {
         const col = normalizeHex6(archiveGroupColors[grpKey] || '#a78bfa');
         const zones = codes
@@ -517,14 +518,15 @@ function renderArchiveList() {
             });
         if (!zones.length) continue;
 
-        const headline = formatWindowTitle(zones);
+        groupIndex += 1;
+        const headline = formatWindowTitle(zones, groupIndex);
         const groupWin = AeroGeo.computeGroupWindow(zones);
         const winText = groupWin.summaryText !== '时间待定' ? groupWin.summaryText : (zones[0].timeStr || '未标注时间');
 
         const rowsHtml = zones
             .map(z => {
                 const zoneTime = formatZoneTimeLine(z.windows, z.timeStr);
-                const firBadge = z.fir ? `<span class="fir-tag mono-num">飞航情报区 ${escapeHtmlSafe(z.fir)}</span>` : '';
+                const firBadge = z.fir ? `<span class="fir-tag mono-num">${escapeHtmlSafe(z.fir)}</span>` : '';
                 return `
                 <div class="zone-row ${z.visible ? '' : 'is-hidden'}" data-arch-idx="${z.idx}"
                     onmouseenter="hoverHighlightArchiveNotam(${z.idx})"
@@ -532,9 +534,13 @@ function renderArchiveList() {
                     onclick="locateToArchiveNotam(${z.idx}, true)">
                     <div class="zone-main">
                         <div class="zone-top-line">
-                            <span class="zone-code mono-num">${escapeHtmlSafe(z.code)}</span>
-                            <span class="src-pill src-archive">历史航警</span>
-                            ${firBadge}
+                            <span class="zone-title-left">
+                                <span class="zone-code mono-num">${escapeHtmlSafe(z.code)}</span>
+                                ${firBadge}
+                            </span>
+                            <span class="zone-badges">
+                                <span class="src-pill src-archive">历史航警</span>
+                            </span>
                         </div>
                         <div class="zone-metrics-line mono-num">${escapeHtmlSafe(zoneTime)}</div>
                     </div>
